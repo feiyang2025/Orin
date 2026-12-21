@@ -1,0 +1,14 @@
+[Unit]
+Description=TensorRT BigVIEW policy daemon (/dev/shm RPC, CUDA graph replay)
+
+[Service]
+Type=simple
+ExecStart=/usr/bin/python3 /userdata/sunnypilot/tmpwork/trt_shm_daemon.py /userdata/sunnypilot/tmpwork/big_f32.plan
+ExecStartPre=/bin/rm -f /dev/shm/op_trt_big_meta.json /dev/shm/op_trt_big_shm /dev/shm/op_trt_big.sock
+Restart=on-failure
+RestartSec=2
+StandardOutput=append:/userdata/sunnypilot/tmpwork/trtd.log
+StandardError=inherit
+
+[Install]
+WantedBy=multi-user.target

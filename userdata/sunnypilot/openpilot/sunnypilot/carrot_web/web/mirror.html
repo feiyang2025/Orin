@@ -1,0 +1,96 @@
+<!doctype html>
+<html lang="zh-CN">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<title>sunnypilot Vision · 行车镜像</title>
+<style>
+*{box-sizing:border-box}body{margin:0;background:#080c12;color:#f4f7fa;font:15px system-ui}
+video{width:100%;height:100%;position:fixed;inset:0;object-fit:contain}
+nav{position:fixed;right:max(16px,env(safe-area-inset-right));bottom:max(14px,env(safe-area-inset-bottom));display:flex;gap:6px;align-items:center;background:#101c2ce6;border:1px solid #ffffff28;border-radius:24px;padding:4px 7px}
+a,button{color:inherit;background:none;font:inherit;text-decoration:none;border:none;cursor:pointer;padding:8px 12px}
+#status{position:fixed;inset:45% 0 auto;text-align:center;color:#bed2e4}
+[hidden]{display:none}
+</style>
+<video id="screen" muted autoplay playsinline></video>
+<div id="status" role="status">正在连接行车画面…</div>
+<nav><a href="/index.html">独立调试与设置</a><button id="full">全屏</button></nav>
+<script>
+"use strict";
+const video=document.getElementById("screen"), nav=document.querySelector("nav");
+const statusText=document.getElementById("status");
+let active, hideTimer;
+function controls(){
+  nav.hidden=false;
+  clearTimeout(hideTimer);
+  if(video.readyState>=2) hideTimer=setTimeout(()=>nav.hidden=true,4200);
+}
+video.onclick=controls;
+document.onkeydown=controls;
+document.getElementById("full").onclick=()=>{
+  if(document.fullscreenElement) document.exitFullscreen();
+  else if(document.documentElement.requestFullscreen) document.documentElement.requestFullscreen().catch(()=>{});
+  else video.webkitEnterFullscreen?.();
+};
+function stop(){
+  if(!active) return;
+  const stream=active;
+  active=null;
+  clearInterval(stream.timer);
+  stream.controller.abort();
+  video.removeAttribute("src");
+  video.load();
+  URL.revokeObjectURL(stream.url);
+}
+function start(){
+  if(active || document.hidden) return;
+  const fallback=()=>location.replace("/index.html?fallback=mirror");
+  const mime='video/mp4; codecs="avc1.42E01F"';
+  if(!window.MediaSource || !MediaSource.isTypeSupported(mime)) return fallback();
+  const ms=new MediaSource();
+  const s=active={controller:new AbortController(),url:URL.createObjectURL(ms)};
+  const fail=()=>{if(active===s){stop();fallback();}};
+  const signal=s.controller.signal;
+  statusText.hidden=false;
+  let lastTime=-1,lastProgress=performance.now();
+  s.timer=setInterval(()=>{
+    if(video.currentTime>lastTime){lastTime=video.currentTime;lastProgress=performance.now();}
+    if(performance.now()-lastProgress>6000) fail();
+  },500);
+  video.addEventListener("error",fail,{signal});
+  video.addEventListener("playing",()=>{statusText.hidden=true;controls();},{signal,once:true});
+  ms.addEventListener("sourceopen",async()=>{
+    try{
+      const sb=ms.addSourceBuffer(mime);
+      sb.addEventListener("error",fail,{signal});
+      const resp=await fetch("/mirror.mp4",{signal,cache:"no-store"});
+      if(!resp.ok || !resp.body) return fail();
+      const reader=resp.body.getReader();
+      video.play().catch(fail);
+      const update=fn=>new Promise((resolve,reject)=>{
+        const done=()=>{signal.removeEventListener("abort",cancel);resolve();};
+        const cancel=()=>reject(new Error("stopped"));
+        signal.throwIfAborted();
+        signal.addEventListener("abort",cancel,{once:true});
+        sb.addEventListener("updateend",done,{once:true});
+        fn();
+      });
+      while(!signal.aborted){
+        const {value,done}=await reader.read();
+        if(done) return fail();
+        await update(()=>sb.appendBuffer(value));
+        const b=sb.buffered;
+        if(!b.length) continue;
+        const end=b.end(b.length-1);
+        if(end-video.currentTime>.7) video.currentTime=Math.max(b.start(b.length-1),end-.12);
+        if(end-b.start(0)>7 && video.currentTime>4) await update(()=>sb.remove(0,video.currentTime-3));
+      }
+    }catch(e){fail();}
+  },{once:true,signal});
+  video.src=s.url;
+}
+document.addEventListener("visibilitychange",()=>document.hidden?stop():start());
+window.addEventListener("pagehide",stop);
+window.addEventListener("pageshow",start);
+start();
+</script>
+</html>

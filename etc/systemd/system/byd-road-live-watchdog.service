@@ -1,0 +1,11 @@
+[Unit]
+Description=BYD road+lane live capture on vehicle motion (gaode WebUI)
+After=op-bridge.service com.byd.systemd.gnssAccess.service
+Wants=op-bridge.service
+[Service]
+Type=simple
+ExecStart=/bin/bash /userdata/carrot-byd-road-refresh/byd-road-live-watchdog.sh
+Restart=always
+RestartSec=10
+[Install]
+WantedBy=multi-user.target

@@ -1,0 +1,15 @@
+[Unit]
+Description=Unified HTTP/HTTPS reverse proxy for tegra web UIs
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+WorkingDirectory=/userdata/tegra_proxy
+ExecStart=/usr/bin/python3 /userdata/tegra_proxy/proxy.py 8088 8443
+Restart=always
+RestartSec=3
+User=root
+
+[Install]
+WantedBy=multi-user.target

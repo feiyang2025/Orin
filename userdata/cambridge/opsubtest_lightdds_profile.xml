@@ -1,0 +1,194 @@
+<lightdds>
+<Library name="byd">
+<Profile name="common">
+    <Domain Id="any">
+    <!-- 适用于所有domain id值时，设置为any -->
+        <General>
+            <Interfaces>
+                <NetworkInterface address="192.168.195.3" priority="default" multicast="default" />
+            </Interfaces>
+            <AllowMulticast>default</AllowMulticast>
+            <MaxMessageSize>65500B</MaxMessageSize>
+            <FragmentSize>4000B</FragmentSize>
+            <Transport>udp</Transport>
+        </General>
+        <SharedMemory>
+            <Enable>true</Enable>
+            <Locator>1:1:1:1:1:1:1:1:1:1:1:1:1:1:1:1</Locator>
+            <LogLevel>debug</LogLevel>
+        </SharedMemory>
+        <Tracing>
+            <Verbosity>fine</Verbosity>
+            <AppendToFile>true</AppendToFile>
+            <TraceFileSize>1 MiB</TraceFileSize>
+            <MaxTraceFileIndex>5</MaxTraceFileIndex>
+            <OutputFile>/oslog/dimw/distack/dds/lightdds-${LIGHTDDS_COMMAND}.log</OutputFile>
+        </Tracing>
+    </Domain>
+    <Participant>
+    </Participant>
+    <Publisher name="default">
+    </Publisher>
+    <Subscriber name="default">
+    </Subscriber>
+    <Topic name="default">
+    </Topic>
+    <DataWriter name="default">
+        <History>
+            <Kind>KEEP_LAST</Kind>
+            <Depth>1</Depth>
+        </History>
+        <Liveliness>
+            <Kind>AUTOMATIC</Kind>
+            <Duration>1s</Duration>
+        </Liveliness>
+        <Reliability>
+            <Kind>RELIABLE</Kind>
+            <MaxBlockTime>10ms</MaxBlockTime>
+        </Reliability>
+        <ResourceLimits>
+            <MaxSamples>1</MaxSamples>
+            <MaxInstances>UNLIMITED</MaxInstances>
+            <MaxSamplesPerInstance>UNLIMITED</MaxSamplesPerInstance>
+        </ResourceLimits>
+        <IgnoreLocal>
+            <Kind>SHM</Kind>
+        </IgnoreLocal>
+    </DataWriter>
+    <DataReader name="default">
+        <History>
+            <Kind>KEEP_LAST</Kind>
+            <Depth>1</Depth>
+        </History>
+        <Liveliness>
+            <Kind>AUTOMATIC</Kind>
+            <Duration>1s</Duration>
+        </Liveliness>
+        <Reliability>
+            <Kind>RELIABLE</Kind>
+            <MaxBlockTime>10ms</MaxBlockTime>
+        </Reliability>
+        <ResourceLimits>
+            <MaxSamples>1</MaxSamples>
+            <MaxInstances>UNLIMITED</MaxInstances>
+            <MaxSamplesPerInstance>UNLIMITED</MaxSamplesPerInstance>
+        </ResourceLimits>
+        <IgnoreLocal>
+            <Kind>SHM</Kind>
+        </IgnoreLocal>
+    </DataReader>
+    <DataWriter name="rpc_default">
+        <History>
+            <Kind>KEEP_ALL</Kind>
+            <Depth>1</Depth>
+        </History>
+        <Liveliness>
+            <Kind>AUTOMATIC</Kind>
+            <Duration>1s</Duration>
+        </Liveliness>
+        <Reliability>
+            <Kind>RELIABLE</Kind>
+            <MaxBlockTime>100ms</MaxBlockTime>
+        </Reliability>
+        <ResourceLimits>
+            <MaxSamples>10</MaxSamples>
+            <MaxInstances>UNLIMITED</MaxInstances>
+            <MaxSamplesPerInstance>UNLIMITED</MaxSamplesPerInstance>
+        </ResourceLimits>
+        <IgnoreLocal>
+            <Kind>SHM</Kind>
+        </IgnoreLocal>
+    </DataWriter>
+    <DataReader name="rpc_default">
+        <History>
+            <Kind>KEEP_ALL</Kind>
+            <Depth>1</Depth>
+        </History>
+        <Liveliness>
+            <Kind>AUTOMATIC</Kind>
+            <Duration>1s</Duration>
+        </Liveliness>
+        <Reliability>
+            <Kind>RELIABLE</Kind>
+            <MaxBlockTime>100ms</MaxBlockTime>
+        </Reliability>
+        <ResourceLimits>
+            <MaxSamples>10</MaxSamples>
+            <MaxInstances>UNLIMITED</MaxInstances>
+            <MaxSamplesPerInstance>UNLIMITED</MaxSamplesPerInstance>
+        </ResourceLimits>
+        <IgnoreLocal>
+            <Kind>SHM</Kind>
+        </IgnoreLocal>
+    </DataReader>
+</Profile>
+<Profile name="shm" base_name="common">
+    <DataReader name="shm_reader">
+        <Reliability>
+            <Kind>RELIABLE</Kind>
+            <MaxBlockTime>100ms</MaxBlockTime>
+        </Reliability>
+        <History>
+            <Kind>KEEP_LAST</Kind>
+            <Depth>1</Depth>
+        </History>
+        <Durability>
+            <Kind>VOLATILE</Kind>
+        </Durability>
+         <Liveliness>
+            <Kind>AUTOMATIC</Kind>
+            <Duration>1s</Duration>
+        </Liveliness>
+    </DataReader>
+    <DataWriter name="shm_writer">
+        <Reliability>
+            <Kind>RELIABLE</Kind>
+            <MaxBlockTime>100ms</MaxBlockTime>
+        </Reliability>
+        <History>
+            <Kind>KEEP_LAST</Kind>
+            <Depth>1</Depth>
+        </History>
+        <Durability>
+            <Kind>VOLATILE</Kind>
+        </Durability>
+         <Liveliness>
+            <Kind>AUTOMATIC</Kind>
+            <Duration>1s</Duration>
+        </Liveliness>
+    </DataWriter>
+</Profile>
+<Profile name="ssl" base_name="common">
+    <Domain Id="any">
+        <General>
+            <Interfaces>
+                <NetworkInterface address="192.168.195.3" priority="default" multicast="default" />
+            </Interfaces>
+            <AllowMulticast>default</AllowMulticast>
+        </General>
+        <DDSSecurity>
+            <Authentication>
+                <Library initFunction="init_authentication" finalizeFunction="finalize_authentication" path="libdds_security_auth"/>
+                <IdentityCA>./security/lightdds_id_ca_cert.pem</IdentityCA>
+                <IdentityCertificate>./security/sample_pubsub_cert.pem</IdentityCertificate>
+                <PrivateKey>./security/sample_pubsub_priv_key.pem</PrivateKey>
+            </Authentication>
+            <AccessControl>
+                <Library initFunction="init_access_control" finalizeFunction="finalize_access_control" path="libdds_security_ac"/>
+                <PermissionsCA>./security/lightdds_perm_ca_cert.pem</PermissionsCA>
+                <Governance>./security/sample_pubsub_gov.p7s</Governance>
+                <Permissions>./security/sample_pubsub_perm.p7s</Permissions>
+            </AccessControl>
+            <Cryptographic>
+                <Library initFunction="init_crypto" finalizeFunction="finalize_crypto" path="libdds_security_crypto"/>
+            </Cryptographic>
+        </DDSSecurity>
+        <Tracing>
+            <Verbosity>fine</Verbosity>
+            <AppendToFile>true</AppendToFile>
+            <OutputFile>/oslog/dimw/distack/dds/lightdds-${LIGHTDDS_COMMAND}.log</OutputFile>
+        </Tracing>
+    </Domain>
+</Profile>
+</Library>
+</lightdds>

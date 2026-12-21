@@ -1,0 +1,15 @@
+[Unit]
+Description=TensorRT Small Obstacle / Cone / Pedestrian GPU daemon (/dev/shm RPC, FP16)
+After=local-fs.target
+
+[Service]
+Type=simple
+ExecStartPre=/bin/rm -f /dev/shm/op_trt_obs_meta.json /dev/shm/op_trt_obs_shm /dev/shm/op_trt_obs.sock
+ExecStart=/usr/bin/python3 /userdata/sunnypilot/tmpwork/trt_shm_tl_daemon.py /userdata/sunnypilot/tmpwork/yolov8n_oiv7_fp16.plan op_trt_obs
+Restart=on-failure
+RestartSec=2
+StandardOutput=append:/userdata/sunnypilot/tmpwork/trtd_obs.log
+StandardError=inherit
+
+[Install]
+WantedBy=multi-user.target

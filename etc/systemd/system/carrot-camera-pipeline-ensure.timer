@@ -1,0 +1,11 @@
+[Unit]
+Description=Recover camera preview services after BYD camera service restarts
+
+[Timer]
+OnBootSec=25s
+OnUnitActiveSec=10s
+AccuracySec=2s
+Unit=carrot-camera-pipeline-ensure.service
+
+[Install]
+WantedBy=timers.target

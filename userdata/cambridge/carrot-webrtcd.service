@@ -1,0 +1,16 @@
+[Unit]
+Description=carrot webrtcd (port 5001) for webui camera streaming
+After=op-bridge.service
+Requires=op-bridge.service
+
+[Service]
+Type=simple
+User=root
+WorkingDirectory=/userdata/openpilot
+Environment=PYTHONPATH=/applog/openpilot-deps/venv/lib/python3.12/site-packages:/userdata/openpilot
+ExecStart=/applog/openpilot-deps/venv/bin/python3 -m openpilot.system.webrtc.carrot_webrtcd --host 0.0.0.0 --port 5001
+Restart=always
+RestartSec=5
+
+[Install]
+WantedBy=multi-user.target

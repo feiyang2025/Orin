@@ -1,0 +1,17 @@
+[Unit]
+Description=TRT BigVIEW build+verify chain (idempotent; resumes after reboot)
+After=multi-user.target
+
+[Service]
+Type=oneshot
+RemainAfterExit=no
+# root: needs sudo-sessions for the daemon unit control + full GPU for trtexec
+ExecStart=/bin/bash /userdata/sunnypilot/tmpwork/tb/tb_run_all.sh
+Restart=on-failure
+RestartSec=30
+StandardOutput=append:/userdata/sunnypilot/tmpwork/tb/service.log
+StandardError=inherit
+TimeoutStartSec=infinity
+
+[Install]
+WantedBy=multi-user.target

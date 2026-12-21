@@ -1,0 +1,21 @@
+[Unit]
+Description=ES200 openpilot Display & Car TV Streamer (standalone module)
+After=op-bridge.service network-online.target
+Wants=op-bridge.service network-online.target
+
+[Service]
+Type=simple
+User=root
+WorkingDirectory=/userdata/sunnypilot
+Environment=PYTHONPATH=/userdata/sunnypilot
+Environment=DISPLAY_STATE_DIR=/userdata/carrot/es200_display
+Environment=DISPLAY_HOST=0.0.0.0
+# Default 7001 runs side-by-side with carrot-webui.service (:7000) without any conflict.
+# Change to 7000 only if you intentionally stop carrot-webui.service.
+Environment=DISPLAY_PORT=7001
+ExecStart=/userdata/sunnypilot/.venv/bin/python -u -m openpilot.sunnypilot.es200_display.main --source visionipc
+Restart=always
+RestartSec=3
+
+[Install]
+WantedBy=multi-user.target

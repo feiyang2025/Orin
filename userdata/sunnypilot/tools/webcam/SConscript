@@ -1,0 +1,17 @@
+Import('env', 'arch', 'messaging', 'common', 'visionipc')
+
+# Desktop-only debugging camera.  These are ordinary distro packages (see the
+# apt line below), not vendored commaai/dependencies libraries, so pass them as
+# literal linker flags to bypass the SConstruct system-library whitelist.
+system_libs = [
+  '-lturbojpeg',
+  '-lavformat', '-lavcodec', '-lavutil', '-lswscale', '-lswresample',
+  '-lx264', '-lOpenCL', '-lva', '-lva-drm', '-ldrm',
+  '-lz', '-lm', '-lpthread',
+]
+libs = [common, messaging, visionipc, *system_libs]
+# sudo apt install -y libturbojpeg0-dev libx264-dev libavformat-dev libswscale-dev libva-dev libdrm-dev ocl-icd-opencl-dev
+
+if arch == "x86_64":
+  camera_obj = env.Object(['camera.cc', 'camerad.cc'])
+  env.Program('camerad', ['main.cc', camera_obj], LIBS=libs)

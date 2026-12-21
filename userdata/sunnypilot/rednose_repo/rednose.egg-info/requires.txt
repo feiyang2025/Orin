@@ -1,0 +1,12 @@
+numpy
+cffi
+sympy
+comma-deps-eigen
+nanobind>=2.0
+scons
+setuptools
+
+[dev]
+scipy
+ruff
+ty

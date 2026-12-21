@@ -1,0 +1,14 @@
+[Unit]
+Description=Orin Hardware & AI Monitor (standalone HTTPS :8080)
+After=network-online.target
+Wants=network-online.target
+StartLimitIntervalSec=0
+[Service]
+Type=simple
+ExecStart=/usr/bin/python3 /userdata/scripts/hwmon.py
+Restart=always
+RestartSec=5
+StandardOutput=append:/userdata/tegra_proxy/hwmon.log
+StandardError=append:/userdata/tegra_proxy/hwmon.log
+[Install]
+WantedBy=multi-user.target

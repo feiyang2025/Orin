@@ -1,0 +1,19 @@
+[Unit]
+Description=sunnypilot Vision web UI (carrot_web, port 7000)
+After=op-bridge.service network-online.target
+Wants=op-bridge.service network-online.target
+
+[Service]
+Type=simple
+User=root
+WorkingDirectory=/userdata/sunnypilot
+Environment=PYTHONPATH=/userdata/sunnypilot
+Environment=CARROT_DATA_DIR=/userdata/carrot
+Environment=CARROT_WEB_PORT=7000
+Environment=CARROT_WEB_HOST=0.0.0.0
+ExecStart=/userdata/sunnypilot/.venv/bin/python -u -m openpilot.sunnypilot.carrot_web.main
+Restart=always
+RestartSec=3
+
+[Install]
+WantedBy=multi-user.target

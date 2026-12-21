@@ -1,0 +1,186 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+  <meta name="theme-color" content="#0b0f14" />
+  <title>sunnypilot Vision</title>
+  <link rel="stylesheet" href="/style.css?v=20261220a1" />
+</head>
+<body>
+  <main id="stage">
+    <div id="videoClip" class="video-clip">
+      <video id="video" autoplay muted playsinline></video>
+      <img id="videoFallback" class="video-fallback hidden" alt="" />
+    </div>
+    <canvas id="modelOverlay" class="model-overlay" aria-hidden="true"></canvas>
+
+    <div id="status" class="status connecting">
+      <span class="pill"><span id="statusDot" class="dot"></span><span id="statusText">connecting</span></span>
+    </div>
+
+    <!-- Official openpilot/sunnypilot style left Sidebar (tap driving screen to slide out) -->
+    <nav id="opSidebar" class="op-sidebar" aria-label="Sidebar" aria-hidden="true">
+      <div class="sb-top">
+        <button id="settingsBtn" class="sb-settings-btn" type="button" title="打开设置" aria-label="设置">
+          <span class="sb-gear" aria-hidden="true">⚙</span>
+          <span>设置</span>
+        </button>
+        <div id="sbDriveMode" class="sb-mode-badge">行车中</div>
+      </div>
+
+      <div class="sb-metrics">
+        <div class="sb-metric">
+          <span id="sbTempDot" class="sb-dot"></span>
+          <div class="sb-metric-text">
+            <span class="sb-metric-label">设备温度</span>
+            <strong id="sbTempVal">--°C</strong>
+          </div>
+        </div>
+        <div class="sb-metric">
+          <span id="sbGpsDot" class="sb-dot"></span>
+          <div class="sb-metric-text">
+            <span class="sb-metric-label">GPS 定位</span>
+            <strong id="sbGpsVal">等待定位</strong>
+            <div id="sbGpsSub" class="sb-gps-sub"></div>
+          </div>
+        </div>
+        <div class="sb-metric">
+          <span id="sbBridgeDot" class="sb-dot"></span>
+          <div class="sb-metric-text">
+            <span class="sb-metric-label">地图桥 / 镜头</span>
+            <strong id="sbBridgeVal">待机 · --</strong>
+          </div>
+        </div>
+      </div>
+
+      <div class="sb-actions">
+        <a id="sbGaodeLink" class="sb-action-btn primary" href="/gaode">🗺 高德高精地图</a>
+        <a href="/" class="sb-action-btn" style="text-decoration:none">Car TV 镜像</a>
+        <button id="sbMapModeBtn" class="sb-action-btn" type="button">分屏: 关</button>
+      </div>
+    </nav>
+
+    <!-- Bottom-right keeps only the clean Fullscreen button -->
+    <div class="toolbar">
+      <button id="fullscreen" class="icon-button" data-i18n-title="Fullscreen" aria-label="Fullscreen">⛶</button>
+    </div>
+
+    <div id="overlay" class="overlay hidden">
+      <div class="card">
+        <h1 data-i18n="sunnypilot Vision">sunnypilot Vision</h1>
+        <p id="overlayText" data-i18n="Waiting for the device stream…">Waiting for the device stream…</p>
+        <button id="retry" class="primary" data-i18n="Retry">Retry</button>
+      </div>
+    </div>
+  </main>
+
+  <div id="splitter" class="splitter" role="separator" aria-orientation="vertical" aria-label="拖动调整画面与地图分界"></div>
+
+  <section id="mapPane" class="map-pane hidden" aria-label="Navigation Map">
+    <div class="map-header">
+      <span class="map-title">导航地图 / BYD 高精</span>
+      <span id="mapCamBadge" class="map-badge">镜头: --</span>
+      <span id="mapGpsBadge" class="map-badge">GPS: --</span>
+      <span id="mapBridgeBadge" class="map-badge">地图桥: --</span>
+    </div>
+    <div id="mapBody" class="map-body">
+      <canvas id="mapCanvas" class="map-frame" aria-label="Amap Live Map"></canvas>
+      <div id="mapTurnCard" class="map-turn-card hidden">
+        <div class="map-turn-row">
+          <div id="mapTurnIcon" class="map-turn-icon"></div>
+          <div class="map-turn-body">
+            <div class="map-turn-dist-row">
+              <span id="mapTurnDist" class="map-turn-dist-num">--</span>
+              <span id="mapTurnLaneTag" class="map-turn-lane-tag hidden">车道定位</span>
+            </div>
+            <div id="mapTurnAct" class="map-turn-act">沿路直行</div>
+          </div>
+        </div>
+        <div id="mapTurnLanes" class="map-turn-lanes"></div>
+        <div class="map-turn-footer">
+          <span id="mapTurnSub" class="map-turn-sub">剩 --</span>
+          <span id="mapTurnEta" class="map-turn-eta"></span>
+        </div>
+      </div>
+      <div id="mapTlPill" class="map-tl-pill hidden" aria-label="Traffic Light">
+        <span class="tl-lamp"></span>
+        <span id="mapTlNum" class="tl-num"></span>
+      </div>
+      <canvas id="mapOverviewCanvas" class="map-overview-canvas hidden" width="136" height="136" aria-label="Route Overview"></canvas>
+      <div id="mapProgressBar" class="map-progress-bar hidden" aria-label="Route Progress">
+        <div class="map-prog-track">
+          <div id="mapProgRemain" class="map-prog-remain"></div>
+          <div id="mapProgDone" class="map-prog-done"></div>
+          <div id="mapProgCar" class="map-prog-car"></div>
+        </div>
+        <div id="mapProgPct" class="map-prog-pct">0%</div>
+      </div>
+      <button id="mapRecenterBtn" class="map-recenter-btn hidden" type="button" title="回到当前车辆位置">🎯 回自车</button>
+      <div id="mapSpeedLimit" class="map-speed-limit hidden" aria-label="Speed Limit"><span id="mapSpeedLimitVal">60</span></div>
+      <button id="mapFullBtn" class="map-full-btn" type="button" title="切换全屏地图 / 分屏模式">⛶</button>
+      <button id="mapOrientBtn" class="map-orient-btn" type="button" title="切换车头朝上 / 正北朝上">🧭 车头朝上</button>
+      <div id="mapSoloControls" class="map-solo-controls">
+        <button id="mapSoloSettingsBtn" class="map-solo-btn" type="button">⚙ 设置</button>
+        <button id="mapExitSoloBtn" class="map-solo-btn primary" type="button">✕ 退出独立地图</button>
+      </div>
+      <div id="mapInfoCard" class="map-info-card">
+        <div id="mapNavDetail">等待定位 / 导航...</div>
+      </div>
+    </div>
+  </section>
+
+  <!-- Official Sunnypilot style full-screen 2-column Settings (top-level so it always covers split-screen map) -->
+  <aside id="settingsPanel" class="settings-panel sp-settings-modal hidden" aria-hidden="true" aria-label="Parameters">
+    <div class="sp-settings-nav">
+      <button id="settingsClose" class="sp-close-circle" type="button" data-i18n-title="Close" aria-label="返回行车">✕</button>
+      <div id="settingsNavList" class="sp-nav-list" role="tablist" aria-orientation="vertical"></div>
+    </div>
+
+    <div class="sp-settings-main">
+      <header class="sp-main-header">
+        <div class="sp-header-left">
+          <h2 id="settingsTabTitle">显示与界面</h2>
+          <span id="settingsCount" class="settings-count"></span>
+        </div>
+        <div class="sp-header-tools">
+          <input id="settingsSearch" type="search" data-i18n-placeholder="Search parameters" placeholder="搜索设置项..." autocomplete="off" spellcheck="false" />
+          <select id="settingsFilter" title="筛选" aria-label="筛选">
+            <option value="all">全部设置</option>
+            <option value="modified">仅看已修改</option>
+          </select>
+        </div>
+      </header>
+
+      <div id="settingsSubtabs" class="sp-subtabs" role="tablist"></div>
+
+      <!-- Quick Appearance bar shown inside Display / Models tabs (keeps existing #skinSelect & #languageSelect) -->
+      <div id="settingsQuickBar" class="sp-quick-bar">
+        <label class="sp-quick-item">
+          <span data-i18n="Language">语言</span>
+          <select id="languageSelect" class="view-select" data-i18n-title="Language" aria-label="Language"></select>
+        </label>
+        <label class="sp-quick-item">
+          <span data-i18n="Skin">界面皮肤</span>
+          <select id="skinSelect" class="view-select" data-i18n-title="Skin" aria-label="Skin"></select>
+        </label>
+        <a id="settingsGaodeBtn" class="sp-quick-link hidden" href="/gaode">🗺 打开高德高精地图页 →</a>
+      </div>
+
+      <div id="settingsStatus" class="settings-status" role="status"></div>
+      <div id="settingsList" class="settings-list"></div>
+    </div>
+  </aside>
+
+  <div id="actionDialog" class="action-dialog hidden" role="dialog" aria-modal="true" aria-labelledby="actionDialogTitle">
+    <div class="action-dialog-card">
+      <h3 id="actionDialogTitle"></h3>
+      <pre id="actionDialogText"></pre>
+      <button id="actionDialogClose" class="primary" data-i18n="Close">Close</button>
+    </div>
+  </div>
+
+  <script src="/hud.js?v=20261220smooth3"></script>
+  <script src="/vision.js?v=20261220a2"></script>
+</body>
+</html>

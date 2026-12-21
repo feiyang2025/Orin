@@ -1,0 +1,15 @@
+[Unit]
+Description=cambridge-cfg: bind mount persistent camera configs over read-only OEM paths
+# 让 BYD cameraAccess 启动前就拿到 X2-MR 平台条目 / NITO 路径 / 2 路裁剪配置
+After=local-fs.target
+Before=com.byd.systemd.cameraAccess.service
+ConditionPathExists=/userdata/cambridge/bind_cfgs.sh
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/bin/sh /userdata/cambridge/bind_cfgs.sh
+ExecStop=/bin/sh -c 'umount /opt/camcfg/cameraAccess_platform_config.json 2>/dev/null; umount /dimw/config/cameraAccess/cameraAccess_config_mr_x2.json 2>/dev/null; true'
+
+[Install]
+WantedBy=multi-user.target

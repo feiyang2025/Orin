@@ -1,0 +1,20 @@
+[Unit]
+Description=carrot vision software encoder road+driver (livestream*EncodeData) for webui camera streaming
+After=op-bridge.service
+Requires=op-bridge.service
+
+[Service]
+Type=simple
+User=root
+WorkingDirectory=/userdata/openpilot
+Environment=PYTHONPATH=/userdata/openpilot
+Environment=PARAMS_ROOT=/userdata/data/params
+Environment=CAMERA_VIEW_RES=1920x1080
+Environment=CAMERA_VIEW_RES_DRIVER=960x540
+Environment=CAMERA_VIEW_FPS=20
+ExecStart=/applog/openpilot-deps/venv/bin/python3 /userdata/cambridge/carrot_vision_encoder.py
+Restart=always
+RestartSec=5
+
+[Install]
+WantedBy=multi-user.target

@@ -1,0 +1,13 @@
+[Unit]
+Description=BYD camera stream liveness watchdog
+After=com.byd.systemd.imageCodec.service op-bridge.service
+Wants=com.byd.systemd.imageCodec.service op-bridge.service
+
+[Service]
+Type=simple
+ExecStart=/userdata/cambridge/byd-camera-stream-watchdog.sh
+Restart=always
+RestartSec=5
+
+[Install]
+WantedBy=multi-user.target

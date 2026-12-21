@@ -1,0 +1,25 @@
+{
+  "comment": "已知车辆清单用于 VIN 优先识别。匹配 key 是 VIN 前缀（前9位 = WMI+VDS，唯一确定厂家/车系/车身/发动机），同一车型不同序列号都能匹配。命中后直接使用对应 platform，避免多台车（含硬件升级为 TSS2 的车）互相干扰误识别。",
+  "vehicles": {
+    "JTHB71B10": {
+      "platform": "LEXUS_ES_TSS2",
+      "brand": "toyota",
+      "model": "Lexus ES",
+      "year": [
+        "2020"
+      ],
+      "example_vin": "JTHB71B10K2029939",
+      "note": "Lexus ES TSS2（fw 自动识别正确）"
+    },
+    "LVGBR74K4": {
+      "platform": "TOYOTA_CAMRY_TSS2",
+      "brand": "toyota",
+      "model": "Toyota Camry",
+      "year": [
+        "2019"
+      ],
+      "example_vin": "LVGBR74K4KG142278",
+      "note": "2019 Camry，硬件升级为 TSS2.5，按 TSS2 处理（勿误识别为 LEXUS）"
+    }
+  }
+}

@@ -1,0 +1,575 @@
+{
+  "unicast": "192.168.195.3",
+  "netmask": "255.255.255.0",
+  "logging": {
+    "level": "info",
+    "console": "false",
+    "file": {
+      "enable": "true",
+      "path": "/oslog/dimw/distack/vsomeip/libvsomeip.log",
+      "log_size": "5",
+      "log_num": "5"
+    },
+    "dlt": "false"
+  },
+  "applications": [
+    {
+      "name": "byd_dcf_des",
+      "id": "0xFF88"
+    },
+    {
+      "name": "byd_status_manager",
+      "id": "0xFF04"
+    },
+    {
+      "name": "byd_faultmgr_service",
+      "id": "0xFFFD"
+    },
+    {
+      "name": "byd_diagcommgr_service",
+      "id": "0xFFFB"
+    },
+    {
+      "name": "byd_diagnostic_manager",
+      "id": "0xFF05",
+      "max_dispatch_time": "5",
+      "threads": "5"
+    },
+    {
+      "name": "byd_log_service",
+      "id": "0xFFFC"
+    },
+    {
+      "name": "byd_IMU_service",
+      "id": "0xFFFA"
+    },
+    {
+      "name": "byd_GNSS_service",
+      "id": "0xFFF9"
+    },
+    {
+      "name": "byd_TimeSyncMgr_service",
+      "id": "0xFFF8"
+    },
+    {
+      "name": "byd_MCUTPCom4K",
+      "id": "0xFFF7"
+    },
+    {
+      "name": "byd_RTKAPP_service",
+      "id": "0xFFF6",
+      "overlay": "/dimw/config/someip/vsomeip_rtk.json"
+    },
+    {
+      "name": "byd_RTKAPP_service_test",
+      "id": "0xFFF2",
+      "overlay": "/dimw/config/someip/vsomeip_rtk.json"
+    },
+    {
+      "name": "byd_MCUTPCom4K_soc_test",
+      "id": "0xFFF4"
+    },
+    {
+      "name": "byd_AnonymousIDService",
+      "id": "0xFFF1",
+      "overlay": "/dimw/config/someip/vsomeip_rtk.json"
+    },
+    {
+      "name": "byd_AnonymousIDService_test",
+      "id": "0xFFF0",
+      "overlay": "/dimw/config/someip/vsomeip_rtk.json"
+    },
+    {
+      "name": "byd_CanDataRoute_service",
+      "id": "0xFFF3"
+    },
+    {
+      "name": "byd_NavigationStatus_LinkInfoService",
+      "id": "0xFFEE",
+      "overlay": "/dimw/config/someip/vsomeip_rtk.json"
+    },
+    {
+      "name": "byd_NavigationStatus_LinkInfoServiceTest",
+      "id": "0xFFED",
+      "overlay": "/dimw/config/someip/vsomeip_rtk.json"
+    },
+    {
+      "name": "byd_dilink_video_client",
+      "id": "0xFF06"
+    },
+    {
+      "name": "byd_telephonyservice",
+      "id": "0xFFEC",
+      "overlay": "/dimw/config/someip/vsomeip_rtk.json"
+    },
+    {
+      "name": "byd_configfiledownloadservice",
+      "id": "0xFFEB",
+      "overlay": "/dimw/config/someip/vsomeip_rtk.json"
+    },
+    {
+      "name": "byd_configfilecheckuploadservice",
+      "id": "0xFFEA",
+      "overlay": "/dimw/config/someip/vsomeip_rtk.json"
+    },
+    {
+      "name": "byd_TimeSyncMgr_service_test",
+      "id": "0xFFE9"
+    },
+    {
+      "name": "byd_DiagDemo_service",
+      "id": "0xFFE8"
+    },
+    {
+      "name": "byd_UpdateMgr_service",
+      "id": "0xFFE7"
+    },
+    {
+      "name": "byd_SecurityServer_service",
+      "id": "0xFFE6"
+    },
+    {
+      "name": "byd_Algorithm_service",
+      "id": "0xFFE5"
+    },
+    {
+      "name": "byd_Dssad_service",
+      "id": "0xFFE4"
+    },
+    {
+      "name": "byd_DataTimeSyncMgr_service",
+      "id": "0xFFE3"
+    },
+    {
+      "name": "byd_ExecuteMgr_service",
+      "id": "0xFFE2"
+    },
+    {
+      "name": "byd_uds_clientA",
+      "id": "0xFFE1"
+    },
+    {
+      "name": "byd_uds_clientB",
+      "id": "0xFFE0"
+    },
+    {
+      "name": "byd_uds_clientC",
+      "id": "0xFFDF"
+    },
+    {
+      "name": "byd_CommunicationLinkDelay_Test",
+      "id": "0xFFFE"
+    },
+    {
+      "name": "byd_DC_service",
+      "id": "0xFFDE"
+    },
+    {
+      "name": "byd_update_agent",
+      "id": "0xFFDD"
+    },
+    {
+      "name": "byd_SensorImu",
+      "id": "0xFFDC"
+    },
+    {
+      "name": "byd_SensorGnss",
+      "id": "0xFFDB"
+    },
+    {
+      "name": "byd_SWSaleable_service",
+      "id": "0xFFDA"
+    },
+    {
+      "name": "ad_ShmClient",
+      "id": "0xFFD9"
+    },
+    {
+      "name": "algo_ssm",
+      "id": "0xFFD8"
+    },
+    {
+      "name": "PlanetTimeMgrRTK",
+      "id": "0xFFD7",
+      "overlay": "/dimw/config/someip/vsomeip_rtk.json"
+    },
+    {
+      "name": "HPPositionClient",
+      "id": "0xFFD6",
+      "overlay": "/dimw/config/someip/vsomeip_rtk.json"
+    },
+    {
+      "name": "byd_planning_lineInfo_client",
+      "id": "0xFFD5",
+      "overlay": "/dimw/config/someip/vsomeip_rtk.json"
+    },
+    {
+      "name": "byd_planning_lineInfo_service",
+      "id": "0xFFD2",
+      "overlay": "/dimw/config/someip/vsomeip_rtk.json"
+    },
+    {
+      "name": "byd_obstaclelane_lineInfo_client",
+      "id": "0xFFD4",
+      "overlay": "/dimw/config/someip/vsomeip_rtk.json"
+    },
+    {
+      "name": "byd_pilotstatus_alarmInfo_client",
+      "id": "0xFFD3",
+      "overlay": "/dimw/config/someip/vsomeip_rtk.json"
+    },
+    {
+      "name": "byd_pilotstatus_alarmInfo_service",
+      "id": "0xFFD0",
+      "overlay": "/dimw/config/someip/vsomeip_rtk.json"
+    },
+    {
+      "name": "byd_dcf_dtm_AnonymousID_service",
+      "id": "0xFFC9",
+      "overlay": "/dimw/config/someip/vsomeip_rtk.json"
+    },
+    {
+      "name": "byd_dcf_dtm_IMU_service",
+      "id": "0xFFC8"
+    },
+    {
+      "name": "byd_heartbeat_service",
+      "id": "0xFF02"
+    },
+    {
+      "name": "byd_ThermalManagement_service",
+      "id": "0xFF03"
+    },
+    {
+      "name": "byd_uss_access_service",
+      "id": "0xFFC7"
+    },
+    {
+      "name": "byd_radar_access_service",
+      "id": "0xFFC6"
+    },
+    {
+      "name": "byd_memdb_soc_node_service",
+      "id": "0xFFC4"
+    },
+    {
+      "name": "byd_someip_tool",
+      "id": "0xFFC3"
+    },
+    {
+      "name": "byd_vehicle_access_service",
+      "id": "0xFFC5"
+    },
+    {
+      "name": "byd_dcf_crs_service",
+      "id": "0xFFC2"
+    },
+    {
+      "name": "byd_dcf_edr_service",
+      "id": "0xFFC1"
+    },
+    {
+      "name": "byd_rdm_service",
+      "id": "0xFFC0",
+      "overlay": "/dimw/config/someip/vsomeip_rtk.json"
+    },
+    {
+      "name": "byd_dcf_cvc_service",
+      "id": "0xFF8F",
+      "overlay": "/dimw/config/someip/vsomeip_rtk.json"
+    },
+    {
+      "name": "dji_app_ge",
+      "id": "0xFFBE"
+    },
+    {
+      "name": "dji_ctrl_app",
+      "id": "0xFFBD"
+    },
+    {
+      "name": "dji_minidcos_forward",
+      "id": "0xFFBC"
+    },
+    {
+      "name": "dji_phm_diag",
+      "id": "0xFFBB"
+    },
+    {
+      "name": "dji_hal",
+      "id": "0xFFBA"
+    },
+    {
+      "name": "dji_com_proxy",
+      "id": "0xFFB9"
+    },
+    {
+      "name": "dji_com_proxy_dilink",
+      "id": "0xFFB8",
+      "overlay": "/dimw/config/someip/vsomeip_rtk.json"
+    },
+    {
+      "name": "byd_ari_service",
+      "id": "0xFFB7"
+    },
+    {
+      "name": "byd_sdmapinfo_service",
+      "id": "0xFFB6",
+      "overlay": "/dimw/config/someip/vsomeip_rtk.json"
+    },
+    {
+      "name": "byd_NavigationSDLink2Service",
+      "id": "0xFFB2",
+      "overlay": "/dimw/config/someip/vsomeip_rtk.json"
+    },
+    {
+      "name": "byd_NavigationPathMatchStatusService",
+      "id": "0xFFB1",
+      "overlay": "/dimw/config/someip/vsomeip_rtk.json"
+    },
+    {
+      "name": "byd_NaviPathUserSelectStsService",
+      "id": "0xFFB0",
+      "overlay": "/dimw/config/someip/vsomeip_rtk.json"
+    },
+    {
+      "name": "rtk_client",
+      "id": "0xFFB5",
+      "overlay": "/dimw/config/someip/vsomeip_rtk.json"
+    },
+    {
+      "name": "rtk_diag_service",
+      "id": "0xFFB4"
+    },
+    {
+      "name": "rtk_AnonymousIDService",
+      "id": "0xFFB3",
+      "overlay": "/dimw/config/someip/vsomeip_rtk.json"
+    },
+    {
+      "name": "byd-imagecode",
+      "id": "0xFFAF"
+    },
+    {
+      "name": "mmt-merge_sensor",
+      "id": "0xFFAE"
+    },
+    {
+      "name": "mmt-merge_system",
+      "id": "0xFFAD"
+    },
+    {
+      "name": "byd_ehphemeris_data_service",
+      "id": "0xFFAC",
+      "overlay": "/dimw/config/someip/vsomeip_rtk.json"
+    },
+    {
+      "name": "byd_rtcm_service",
+      "id": "0xFFAB",
+      "overlay": "/dimw/config/someip/vsomeip_rtk.json"
+    },
+    {
+      "name": "byd_VPInfo_service",
+      "id": "0xFFCE",
+      "overlay": "/dimw/config/someip/vsomeip_rtk.json"
+    },
+    {
+      "name": "byd_rtk_imuinfo_service",
+      "id": "0xFFCF",
+      "overlay": "/dimw/config/someip/vsomeip_rtk.json"
+    },
+    {
+      "name": "byd_obstaclelane_lineInfo_service",
+      "id": "0xFFD1",
+      "overlay": "/dimw/config/someip/vsomeip_rtk.json"
+    },
+    {
+      "name": "byd_pkm_headerinfo_service",
+      "id": "0xFFCC",
+      "overlay": "/dimw/config/someip/vsomeip_rtk.json"
+    },
+    {
+      "name": "byd_pkm_prtdata_service",
+      "id": "0xFFCA",
+      "overlay": "/dimw/config/someip/vsomeip_rtk.json"
+    },
+    {
+      "name": "byd_pkm_hpamapdata_service",
+      "id": "0xFFCB",
+      "overlay": "/dimw/config/someip/vsomeip_rtk.json"
+    },
+    {
+      "name": "byd_dcluploadmode_service",
+      "id": "0xFFCD",
+      "overlay": "/dimw/config/someip/vsomeip_rtk.json"
+    },
+    {
+      "name": "dji_rtk_clientA",
+      "id": "0xFFAA",
+      "overlay": "/dimw/config/someip/vsomeip_rtk.json"
+    },
+    {
+      "name": "dji_rtk_clientB",
+      "id": "0xFFA9",
+      "overlay": "/dimw/config/someip/vsomeip_rtk.json"
+    },
+    {
+      "name": "dji_rtk_clientC",
+      "id": "0xFFA8",
+      "overlay": "/dimw/config/someip/vsomeip_rtk.json"
+    },
+    {
+      "name": "dji_clientD",
+      "id": "0xFFA7"
+    },
+    {
+      "name": "dji_clientE",
+      "id": "0xFFA6"
+    },
+    {
+      "name": "byd_MonOsTask_client",
+      "id": "0xFFA5"
+    },
+    {
+      "name": "byd_rtk_AnonymousID_GnssService",
+      "id": "0xFFA4",
+      "overlay": "/dimw/config/someip/vsomeip_rtk.json"
+    },
+    {
+      "name": "byd_EolCalib_service",
+      "id": "0xFFA3"
+    },
+    {
+      "name": "byd_PpsCameraModelInfoService_server",
+      "id": "0xFFA2",
+      "overlay": "/dimw/config/someip/vsomeip_rtk.json"
+    },
+    {
+      "name": "byd_FaultHandler_service",
+      "id": "0xFFA0"
+    },
+    {
+      "name": "lifecyclemgr_SOC1-client-1",
+      "id": "0xFF9F"
+    },
+    {
+      "name": "byd_UA_service",
+      "id": "0xFF9E"
+    },
+    {
+      "name": "lifecyclemgr_SOC1-client-2",
+      "id": "0xFF9D"
+    },
+    {
+      "name": "healthMgr_SOC1",
+      "id": "0xFF9C"
+    },
+    {
+      "name": "healthMgr_SOC2",
+      "id": "0xFF9B"
+    },
+    {
+      "name": "thermalMgr",
+      "id": "0xFF9A"
+    },
+    {
+      "name": "CfgMgr",
+      "id": "0xFF99"
+    },
+    {
+      "name": "byd_SensorLidar",
+      "id": "0xFF98"
+    },
+    {
+      "name": "byd_OtaTool",
+      "id": "0xFF97"
+    },
+    {
+      "name": "byd_sysMonitor",
+      "id": "0xFF96"
+    },
+    {
+      "name": "byd_DiffAnalysis",
+      "id": "0xFF95",
+      "overlay": "/dimw/config/someip/vsomeip_rtk.json"
+    },
+    {
+      "name": "byd_CfgMgr_service",
+      "id": "0xFF8E",
+      "overlay": "/dimw/config/someip/vsomeip_rtk.json"
+    },
+    {
+      "name": "byd_TimeSyncMgr_service_X3",
+      "id": "0xF009",
+      "overlay": "/dimw/config/someip/vsomeip_fpga.json"
+    },
+    {
+      "name": "byd_Preview_CANback_service",
+      "id": "0xFF8B"
+    },
+    {
+      "name": "byd_ADC_SystemParameter_server",
+      "id": "0xF020",
+      "overlay": "/dimw/config/someip/vsomeip_rtk.json"
+    },
+    {
+      "name": "byd_DAService",
+      "id": "0xFF8C"
+    },
+    {
+      "name": "byd_AVMService",
+      "id": "0xFF89"
+    },
+    {
+      "name": "byd_IRCDc",
+      "id": "0xFF7A",
+      "overlay": "/dimw/config/someip/vsomeip_rtk.json"
+    },
+    {
+      "name": "byd_ADCAiCollision_server",
+      "id": "0xFF7F",
+      "overlay": "/dimw/config/someip/vsomeip_rtk.json"
+    },
+    {
+      "name": "byd_IRCCanBus",
+      "id": "0xFF7C"
+    },
+    {
+      "name": "byd_IRCCanDataRoute_client",
+      "id": "0xFF7D"
+    },
+    {
+      "name": "byd_IRCRadarDriver",
+      "id": "0xFF7E"
+    },
+    {
+      "name": "byd_IRCWireControl",
+      "id": "0xFF6F"
+    },
+    {
+      "name": "byd_ADC_SystemParameter_server_for_algo",
+      "id": "0xFF6E",
+      "overlay": "/dimw/config/someip/vsomeip_rtk.json"
+    },
+    {
+      "name": "byd_pilotstatus_alarmInfo_service_instance02",
+      "id": "0xFF80",
+      "overlay": "/dimw/config/someip/vsomeip_rtk.json"
+    },
+    {
+      "name": "byd_openpilot_sensor_bridge_diag",
+      "id": "0xFFEF"
+    },
+    {
+      "name": "byd_sensor_probe",
+      "id": "0xFEE0"
+    }
+  ],
+  "services": [],
+  "routing": "someipd",
+  "service-discovery": {
+    "enable": "true",
+    "multicast": "224.244.224.245",
+    "port": "30490",
+    "protocol": "udp"
+  }
+}

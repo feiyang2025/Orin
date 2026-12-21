@@ -1,0 +1,150 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+  <title>ES200 OP 预览</title>
+  <style>
+    * { box-sizing: border-box; }
+    html, body {
+      margin: 0; width: 100%; height: 100%; overflow: hidden;
+      background: #000; color: #fff;
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "Microsoft YaHei", sans-serif;
+    }
+    #stage {
+      position: relative; width: 100%; height: 100%;
+      display: flex; align-items: center; justify-content: center;
+    }
+    video, img {
+      width: 100%; height: 100%; object-fit: contain; display: none;
+    }
+    video.active, img.active { display: block; }
+    #staleBanner {
+      position: absolute; top: 14px; left: 50%; transform: translateX(-50%);
+      background: rgba(185, 28, 28, 0.92); color: #fff; padding: 8px 16px;
+      border-radius: 999px; font-size: 13px; font-weight: 600; display: none;
+    }
+    #staleBanner.show { display: block; }
+    #settingsLink {
+      position: absolute; bottom: 14px; right: 14px;
+      background: rgba(15, 23, 42, 0.65); color: #cbd5e1;
+      border: 1px solid rgba(148, 163, 184, 0.35);
+      border-radius: 999px; padding: 6px 12px; font-size: 12px;
+      text-decoration: none;
+    }
+  </style>
+</head>
+<body>
+  <div id="stage">
+    <video id="vid" autoplay muted playsinline></video>
+    <img id="mjpg" alt="OP Preview" />
+    <div id="staleBanner">画面数据过期或已失联，正在等待恢复…</div>
+    <a id="settingsLink" href="/settings">设置</a>
+  </div>
+  <script>
+    const vid = document.getElementById("vid");
+    const mjpg = document.getElementById("mjpg");
+    const staleBanner = document.getElementById("staleBanner");
+    let abortCtrl = null;
+
+    function showMjpeg() {
+      vid.classList.remove("active");
+      mjpg.classList.add("active");
+      mjpg.src = "/live/preview.mjpg?t=" + Date.now();
+    }
+
+    async function startFmp4() {
+      const mime = 'video/mp4; codecs="avc1.640028"';
+      if (!window.MediaSource || !MediaSource.isTypeSupported(mime)) {
+        showMjpeg();
+        return;
+      }
+      mjpg.classList.remove("active");
+      mjpg.src = "";
+      vid.classList.add("active");
+
+      const ms = new MediaSource();
+      vid.src = URL.createObjectURL(ms);
+      ms.addEventListener("sourceopen", async () => {
+        if (ms.readyState !== "open") return;
+        let sb;
+        try {
+          sb = ms.addSourceBuffer(mime);
+        } catch {
+          showMjpeg();
+          return;
+        }
+        sb.mode = "segments";
+        const q = [];
+        let appending = false;
+        const pump = () => {
+          if (appending || sb.updating || !q.length || ms.readyState !== "open") return;
+          appending = true;
+          try {
+            sb.appendBuffer(q.shift());
+          } catch {
+            appending = false;
+          }
+        };
+        sb.addEventListener("updateend", () => {
+          appending = false;
+          if (vid.buffered.length) {
+            const end = vid.buffered.end(vid.buffered.length - 1);
+            if (end - vid.currentTime > 1.2) vid.currentTime = end - 0.15;
+          }
+          pump();
+        });
+
+        abortCtrl = new AbortController();
+        try {
+          const resp = await fetch("/live/preview.mp4", { signal: abortCtrl.signal });
+          if (!resp.ok || !resp.body) {
+            showMjpeg();
+            return;
+          }
+          const reader = resp.body.getReader();
+          while (true) {
+            const { done, value } = await reader.read();
+            if (done) break;
+            if (q.length > 20) q.shift();
+            q.push(value);
+            pump();
+          }
+        } catch {
+          staleBanner.classList.add("show");
+        }
+      }, { once: true });
+    }
+
+    async function boot() {
+      try {
+        const res = await fetch("/api/display/status");
+        const data = await res.json();
+        const fmt = data.settings && data.settings.previewFormat;
+        if (fmt === "mjpeg") {
+          showMjpeg();
+        } else {
+          startFmp4();
+        }
+      } catch {
+        showMjpeg();
+      }
+    }
+
+    async function checkHealth() {
+      try {
+        const res = await fetch("/api/display/status");
+        const data = await res.json();
+        const age = data.pipeline && data.pipeline.frameAgeSeconds;
+        const stale = !data.pipeline.running || age === null || age > 2.5;
+        staleBanner.classList.toggle("show", stale);
+      } catch {
+        staleBanner.classList.add("show");
+      }
+    }
+
+    boot();
+    setInterval(checkHealth, 1500);
+  </script>
+</body>
+</html>

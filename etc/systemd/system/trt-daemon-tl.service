@@ -1,0 +1,15 @@
+[Unit]
+Description=TensorRT Traffic Light / Sign GPU daemon (/dev/shm RPC, FP16)
+After=local-fs.target
+
+[Service]
+Type=simple
+ExecStartPre=/bin/rm -f /dev/shm/op_trt_tl_meta.json /dev/shm/op_trt_tl_shm /dev/shm/op_trt_tl.sock
+ExecStart=/usr/bin/python3 /userdata/sunnypilot/tmpwork/trt_shm_tl_daemon.py /userdata/sunnypilot/tmpwork/traffic_light_cn_fp16.plan op_trt_tl
+Restart=on-failure
+RestartSec=2
+StandardOutput=append:/userdata/sunnypilot/tmpwork/trtd_tl.log
+StandardError=inherit
+
+[Install]
+WantedBy=multi-user.target

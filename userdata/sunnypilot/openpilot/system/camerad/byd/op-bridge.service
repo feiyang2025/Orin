@@ -1,0 +1,15 @@
+[Unit]
+Description=opbridge: BYD imageCodec YUV -> openpilot VisionIPC bridge
+After=com.byd.systemd.imageCodec.service com.byd.systemd.cameraAccess.service
+Requires=com.byd.systemd.cameraAccess.service
+
+[Service]
+Type=simple
+User=root
+ExecStart=/bin/sh /userdata/cambridge/bridge_start.sh
+Restart=always
+RestartSec=5
+KillMode=mixed
+
+[Install]
+WantedBy=multi-user.target

@@ -1,0 +1,10 @@
+[Unit]
+Description=Run Route 1.5 modeld scheduler & RT-throttling watchdog every 15s
+
+[Timer]
+OnBootSec=15s
+OnUnitActiveSec=15s
+AccuracySec=2s
+
+[Install]
+WantedBy=timers.target

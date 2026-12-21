@@ -1,0 +1,881 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>高德高精地图 · Sunnypilot</title>
+  <style>
+    :root {
+      color-scheme: dark;
+      --glass: rgba(15, 22, 32, 0.86);
+      --glass-strong: rgba(12, 19, 28, 0.93);
+      --text: #eef4fb;
+      --muted: #9aa9bc;
+      --ok: #22c55e;
+      --sky: #38bdf8;
+      --warn: #f59e0b;
+      --danger: #ef4444;
+      --border: rgba(255,255,255,0.13);
+    }
+    * { box-sizing: border-box; }
+    html, body {
+      margin: 0; height: 100%; overflow: hidden; background: #0d131a; color: var(--text);
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif;
+    }
+    #mapCanvas { position: fixed; inset: 0; width: 100%; height: 100%; display: block; cursor: grab; }
+    #mapCanvas:active { cursor: grabbing; }
+
+    /* Top-left title + GNSS/RTK card */
+    .top-brand {
+      position: fixed; left: 14px; top: 10px; z-index: 10;
+      display: flex; align-items: center; gap: 8px;
+      padding: 4px 10px; border-radius: 999px;
+      background: rgba(15,22,32,0.78);
+      font-size: 12px; font-weight: 600;
+    }
+    .top-brand .dot { width: 8px; height: 8px; border-radius: 50%; background: var(--ok); }
+    .top-brand a { color: var(--sky); text-decoration: none; font-weight: 500; margin-left: 6px; }
+
+    .gnss-card {
+      position: fixed; left: 14px; top: 44px; width: 204px; z-index: 10;
+      background: var(--glass); border: 1px solid var(--border); border-radius: 12px;
+      padding: 12px 14px;
+      box-shadow: 0 8px 24px rgba(0,0,0,0.38);
+    }
+    .gnss-spd { font-size: 32px; font-weight: 700; line-height: 1.05; margin-bottom: 10px; }
+    .gnss-spd small { font-size: 12px; font-weight: 400; color: var(--muted); margin-left: 4px; }
+    .gnss-row { display: flex; justify-content: space-between; font-size: 12px; padding: 2.5px 0; color: var(--muted); }
+    .gnss-row b { color: var(--text); font-weight: 600; font-variant-numeric: tabular-nums; }
+    .gnss-row b.ok { color: var(--ok); }
+    .gnss-row b.float { color: var(--sky); }
+    .gnss-row b.red { color: #f87171; }
+    .gnss-row b.amber { color: #fbbf24; }
+    .gnss-sep { height: 1px; background: var(--border); margin: 7px 0; }
+
+    /* Red Box 1: Top-center TBT + Lane Guidance card */
+    .tbt-card {
+      position: fixed; left: 50%; top: 14px; margin-left: -210px; width: 420px; z-index: 11;
+      padding: 14px 18px 12px;
+      background: var(--glass-strong); border: 1px solid var(--border); border-radius: 16px;
+      box-shadow: 0 12px 32px rgba(0,0,0,0.46);
+    }
+    .tbt-card.hidden { display: none; }
+    .tbt-top { display: flex; align-items: center; justify-content: center; gap: 16px; }
+    .tbt-icon { width: 48px; height: 48px; display: grid; place-items: center; flex-shrink: 0; }
+    .tbt-icon svg { width: 44px; height: 44px; }
+    .tbt-info { text-align: left; }
+    .tbt-dist { font-size: 28px; font-weight: 800; color: #fff; line-height: 1.05; letter-spacing: -0.3px; }
+    .tbt-dist small { font-size: 14px; font-weight: 500; color: #cbd5e1; margin-left: 3px; }
+    .tbt-action { font-size: 13px; color: #cbd5e1; margin-top: 2px; font-weight: 500; }
+    .tbt-lanes {
+      display: flex; align-items: center; justify-content: center; gap: 6px;
+      margin-top: 10px;
+    }
+    .lane-box {
+      width: 34px; height: 34px; border-radius: 8px;
+      border: 1px solid rgba(255,255,255,0.16); background: rgba(255,255,255,0.06);
+      display: grid; place-items: center; color: #94a3b8;
+    }
+    .lane-box.rec {
+      border-color: #22c55e; background: rgba(34,197,94,0.22); color: #ffffff;
+      box-shadow: 0 0 10px rgba(34,197,94,0.25);
+    }
+    .lane-box svg { width: 20px; height: 20px; }
+    .tbt-sub {
+      font-size: 11px; color: var(--muted); margin-top: 10px; text-align: center;
+      white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+    }
+    .tbt-sub b { color: #e2e8f0; font-weight: 600; }
+
+    /* Red Box 2: Top-right floating search / navigating card */
+    .search-card {
+      position: fixed; right: 14px; top: 14px; width: 310px; z-index: 12;
+      background: var(--glass); border: 1px solid var(--border); border-radius: 14px;
+      padding: 12px;
+      box-shadow: 0 8px 24px rgba(0,0,0,0.38);
+    }
+    .search-row { display: flex; gap: 6px; }
+    .search-row input {
+      flex: 1; min-width: 0; padding: 8px 10px; border-radius: 8px;
+      border: 1px solid var(--border); background: rgba(7,10,15,0.78);
+      color: var(--text); font-size: 12px; outline: none;
+    }
+    .search-row input:focus { border-color: var(--sky); }
+    .search-row button {
+      padding: 8px 11px; border-radius: 8px; border: 1px solid var(--border);
+      background: rgba(56,189,248,0.22); color: #e0f2fe; font-size: 12px; font-weight: 600;
+      cursor: pointer; white-space: nowrap;
+    }
+    .search-row button:hover { background: rgba(56,189,248,0.36); }
+    .search-msg { font-size: 11px; color: var(--muted); margin-top: 7px; line-height: 1.45; }
+    .search-results { max-height: 240px; overflow-y: auto; margin-top: 6px; }
+    .search-results.hidden { display: none; }
+    .res-item {
+      padding: 7px 9px; border-radius: 8px; margin-top: 4px;
+      background: rgba(255,255,255,0.06); border: 1px solid transparent; cursor: pointer;
+    }
+    .res-item:hover, .res-item.active { border-color: var(--sky); background: rgba(56,189,248,0.16); }
+    .res-title { font-size: 12px; font-weight: 600; color: #f8fafc; }
+    .res-sub { font-size: 11px; color: var(--muted); margin-top: 1px; }
+    .nav-actions { display: flex; flex-direction: column; gap: 6px; margin-top: 9px; }
+    .nav-actions.hidden { display: none; }
+    .btn-exit-full {
+      width: 100%; padding: 8px 10px; border-radius: 8px;
+      border: 1px solid rgba(239,68,68,0.55); background: rgba(127,29,29,0.55);
+      color: #fecaca; font-size: 12px; font-weight: 600; cursor: pointer;
+    }
+    .btn-exit-full:hover { background: rgba(185,28,28,0.72); color: #fff; }
+    .scheme-row { display: flex; gap: 4px; margin-top: 2px; }
+    .scheme-btn {
+      flex: 1; padding: 5px 4px; border-radius: 7px; border: 1px solid var(--border);
+      background: rgba(255,255,255,0.06); color: #cbd5e1; font-size: 11px; cursor: pointer; text-align: center;
+    }
+    .scheme-btn.active { border-color: var(--sky); background: rgba(56,189,248,0.22); color: #fff; font-weight: 600; }
+
+    /* Red Box 3: Right-side vertical control pills (razor-sharp, zero fractional blur) */
+    .pills {
+      position: fixed; right: 14px; bottom: 52px; z-index: 10;
+      display: flex; flex-direction: column; gap: 5px;
+    }
+    .pill-btn {
+      min-width: 90px; padding: 5px 12px; border-radius: 999px;
+      border: 1px solid rgba(255,255,255,0.18); background: rgba(18, 25, 34, 0.94);
+      color: #f1f5f9; font-size: 12px; font-weight: 500; cursor: pointer; text-align: center;
+      box-shadow: 0 2px 6px rgba(0,0,0,0.3);
+    }
+    .pill-btn.on { background: #057a55; border-color: #10b981; color: #ffffff; font-weight: 600; }
+    .pill-btn:hover { filter: brightness(1.14); }
+
+    /* Bottom slim status bar */
+    .bottom-bar {
+      position: fixed; left: 14px; right: 14px; bottom: 10px; z-index: 10;
+      display: flex; align-items: center; gap: 8px;
+      pointer-events: none;
+    }
+    .bottom-left {
+      pointer-events: auto;
+      padding: 6px 12px; border-radius: 999px;
+      background: var(--glass); border: 1px solid var(--border);
+      font-size: 11px; color: var(--muted);
+      white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 64%;
+    }
+    .bottom-right {
+      pointer-events: auto; margin-left: auto;
+      display: flex; align-items: center; gap: 6px;
+    }
+    .mini-chip {
+      padding: 5px 10px; border-radius: 999px;
+      background: var(--glass); border: 1px solid var(--border);
+      font-size: 11px; color: var(--muted);
+      cursor: pointer;
+    }
+    .mini-chip.ok { color: var(--ok); border-color: rgba(34,197,94,0.45); }
+
+    /* Key modal */
+    .key-modal {
+      position: fixed; inset: 0; z-index: 30; display: grid; place-items: center;
+      background: rgba(0,0,0,0.58);
+    }
+    .key-modal.hidden { display: none; }
+    .key-box {
+      width: 340px; padding: 16px; border-radius: 14px;
+      background: #121a24; border: 1px solid var(--border);
+    }
+    .key-box h3 { margin: 0 0 8px; font-size: 15px; }
+    .key-box p { margin: 0 0 10px; font-size: 12px; color: var(--muted); }
+  </style>
+</head>
+<body>
+  <canvas id="mapCanvas"></canvas>
+
+  <div class="top-brand">
+    <span class="dot"></span>
+    <span>高德高精地图</span>
+    <a href="/">← 返回行车</a>
+  </div>
+
+  <!-- Top-left GNSS / RTK / Traffic-light HUD -->
+  <div class="gnss-card">
+    <div class="gnss-spd"><span id="hudSpd">0</span><small>km/h</small></div>
+    <div class="gnss-row"><span>经度</span><b id="hudLon">--</b></div>
+    <div class="gnss-row"><span>纬度</span><b id="hudLat">--</b></div>
+    <div class="gnss-row"><span>高程</span><b id="hudAlt">--</b></div>
+    <div class="gnss-row"><span>航向</span><b id="hudHdg">--</b></div>
+    <div class="gnss-sep"></div>
+    <div class="gnss-row"><span>定位</span><b id="hudRtk">--</b></div>
+    <div class="gnss-row"><span>卫星</span><b id="hudSat">--</b></div>
+    <div class="gnss-row"><span>HDOP</span><b id="hudHdop">--</b></div>
+    <div class="gnss-row"><span>精度</span><b id="hudAcc">--</b></div>
+    <div class="gnss-row"><span>路口灯态</span><b id="hudTl">--</b></div>
+  </div>
+
+  <!-- Red Box 1: Top-center TBT + Lane Guidance Card -->
+  <div id="tbtCard" class="tbt-card hidden">
+    <div class="tbt-top">
+      <div id="tbtIcon" class="tbt-icon"></div>
+      <div class="tbt-info">
+        <div id="tbtDist" class="tbt-dist">--<small>m</small></div>
+        <div id="tbtAction" class="tbt-action">前方直行</div>
+      </div>
+    </div>
+    <div id="tbtLanes" class="tbt-lanes"></div>
+    <div id="tbtSub" class="tbt-sub">剩余 -- km · 引导为推断</div>
+  </div>
+
+  <!-- Red Box 2: Top-right Search & Navigating Card -->
+  <div class="search-card">
+    <div class="search-row">
+      <input id="searchInput" type="text" placeholder="输入地名自动联想（如：梧桐大厦）" autocomplete="off" />
+      <button id="searchBtn">搜索</button>
+    </div>
+    <div id="searchMsg" class="search-msg">输入地名实时联想 · 点击直接导航并接入 OP</div>
+    <div id="navActions" class="nav-actions hidden">
+      <div id="schemeRow" class="scheme-row"></div>
+      <button id="exitNavBtn" class="btn-exit-full">退出导航</button>
+    </div>
+    <div id="searchResults" class="search-results hidden"></div>
+  </div>
+
+  <!-- Red Box 3: Right-side Vertical Control Pills -->
+  <div class="pills">
+    <button id="mapStyleBtn" class="pill-btn on">2D 矢量</button>
+    <button id="hdToggleBtn" class="pill-btn on">HD 路网</button>
+    <button id="gridToggleBtn" class="pill-btn on">HD 图幅</button>
+    <button id="trailToggleBtn" class="pill-btn on">轨迹</button>
+    <button id="laneToggleBtn" class="pill-btn on">车道导航</button>
+    <button id="tlToggleBtn" class="pill-btn on">红绿灯</button>
+    <button id="followBtn" class="pill-btn on">跟随</button>
+    <button id="hdFitBtn" class="pill-btn">图幅全览</button>
+    <button id="zoomIn" class="pill-btn">放大 +</button>
+    <button id="zoomOut" class="pill-btn">缩小 −</button>
+  </div>
+
+  <div class="bottom-bar">
+    <div id="bottomStatus" class="bottom-left">实时定位 + 高德底图 + BYD 高精路网</div>
+    <div class="bottom-right">
+      <span id="bydBridgeChip" class="mini-chip">BYD地图桥: 待机</span>
+      <span id="keyBtn" class="mini-chip">⚙ 高德Key</span>
+    </div>
+  </div>
+
+  <div id="keyModal" class="key-modal hidden">
+    <div class="key-box">
+      <h3>配置高德 Web服务 Key</h3>
+      <p>用于搜索目的地、地名联想和驾车算路（高德开放平台「Web服务」类型 Key，持久化保存在设备端）。</p>
+      <div class="search-row">
+        <input id="keyInput" type="password" placeholder="粘贴 AmapWebKey" />
+        <button id="saveKeyBtn">保存</button>
+        <button id="closeKeyBtn">关闭</button>
+      </div>
+      <div id="keyStatus" class="search-msg"></div>
+    </div>
+  </div>
+
+<script>
+const canvas = document.getElementById("mapCanvas");
+const ctx = canvas.getContext("2d");
+const tileCache = new Map();
+
+let centerLat = 39.5582, centerLon = 116.7610;
+let originGcj = [39.5582, 116.7610];
+let hasLiveGps = false;
+let headingDeg = 0;
+let zoom = 16;
+let followCar = true;
+let showHdRoads = true;
+let showHdGrid = true;
+let showTrail = true;
+let showLaneCard = true;
+let showTrafficLights = true;
+let satelliteMode = false;
+let hdMapData = null;
+let currentRoute = null;
+let currentPoi = null;
+let selectedPathIdx = 0;
+let liveNavState = null;
+const trailPts = []; // [[gcjLat, gcjLon], ...]
+
+// SVG Turn Icons (crisp vector arrows)
+function arrowSvg(kind, color = "#22c55e") {
+  const paths = {
+    left:     `<path d="M16 20V11a3 3 0 0 0-3-3H7m0 0 4-4M7 8l4 4" stroke="${color}" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round" fill="none"/>`,
+    right:    `<path d="M8 20V11a3 3 0 0 1 3-3h6m0 0-4-4m4 4-4 4" stroke="${color}" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round" fill="none"/>`,
+    sleft:    `<path d="M15 20v-5l-7-7m0 0h5m-5 0v5" stroke="${color}" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round" fill="none"/>`,
+    sright:   `<path d="M9 20v-5l7-7m0 0h-5m5 0v5" stroke="${color}" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round" fill="none"/>`,
+    uturn:    `<path d="M17 20V9a4 4 0 0 0-8 0v8m0 0-3-3m3 3 3-3" stroke="${color}" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round" fill="none"/>`,
+    straight: `<path d="M12 20V5m0 0-4 4m4-4 4 4" stroke="${color}" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round" fill="none"/>`,
+    round:    `<circle cx="12" cy="11" r="4.5" stroke="${color}" stroke-width="2.4" fill="none"/><path d="M12 20v-4.5M15.5 7.5 18 5m0 0h-3m3 0v3" stroke="${color}" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" fill="none"/>`,
+    dest:     `<circle cx="12" cy="10" r="3" stroke="${color}" stroke-width="2.4" fill="none"/><path d="M12 21s6-5.2 6-11a6 6 0 1 0-12 0c0 5.8 6 11 6 11z" stroke="${color}" stroke-width="2.4" fill="none"/>`,
+  };
+  return `<svg viewBox="0 0 24 24">${paths[kind] || paths.straight}</svg>`;
+}
+
+function classifyAction(actionText, guideCode) {
+  const s = String(actionText || "");
+  if (guideCode === 7 || s.includes("掉头")) return { kind: "uturn", label: "前方掉头", laneHint: "左侧车道", recIdx: 0 };
+  if (guideCode === 3 || s.includes("左前方")) return { kind: "sleft", label: "向左前方行驶", laneHint: "左侧车道", recIdx: 0 };
+  if (guideCode === 4 || s.includes("右前方")) return { kind: "sright", label: "向右前方行驶", laneHint: "右侧车道", recIdx: 2 };
+  if (guideCode === 1 || guideCode === 9 || s.includes("左转") || s.includes("靠左")) return { kind: "left", label: "前方左转", laneHint: "左侧车道", recIdx: 0 };
+  if (guideCode === 2 || guideCode === 10 || s.includes("右转") || s.includes("靠右")) return { kind: "right", label: "前方右转", laneHint: "右侧车道", recIdx: 2 };
+  if (guideCode === 17 || guideCode === 18 || s.includes("环岛")) return { kind: "round", label: "进入环岛", laneHint: "中间车道", recIdx: 1 };
+  if (guideCode === 20 || s.includes("到达")) return { kind: "dest", label: "到达目的地", laneHint: "靠边停车", recIdx: 2 };
+  return { kind: "straight", label: "前方直行", laneHint: "直行车道", recIdx: 1 };
+}
+
+function formatDist(m) {
+  const v = Math.max(0, Number(m || 0));
+  if (v >= 1000) return `${(v / 1000).toFixed(1)}<small>km</small>`;
+  return `${Math.round(v)}<small>m</small>`;
+}
+
+function renderTbtCard() {
+  const card = document.getElementById("tbtCard");
+  if (!showLaneCard || !currentRoute || !currentRoute.paths || !currentRoute.paths.length) {
+    card.classList.add("hidden");
+    return;
+  }
+  const p = currentRoute.paths[selectedPathIdx] || currentRoute.paths[0];
+  const st0 = (p.steps && p.steps[0]) ? p.steps[0] : {};
+  const nav = liveNavState && liveNavState.nav && liveNavState.nav.valid ? liveNavState.nav : null;
+
+  const distNext = nav ? nav.distanceToNextGuidance : (st0.distance || 0);
+  const distDest = nav ? nav.distanceToDestination : (p.distanceM || 0);
+  const info = classifyAction(st0.action || st0.instruction, nav ? nav.guideAction : 0);
+
+  document.getElementById("tbtIcon").innerHTML = arrowSvg(info.kind, "#22c55e");
+  document.getElementById("tbtDist").innerHTML = formatDist(distNext);
+  document.getElementById("tbtAction").textContent = info.label;
+
+  // Render 3-lane guidance row (real lanes if OEM provided, otherwise inferred)
+  const lanesEl = document.getElementById("tbtLanes");
+  let laneKinds = ["left", "straight", "straight"];
+  let recIdx = info.recIdx;
+  if (info.kind === "right" || info.kind === "sright") {
+    laneKinds = ["straight", "straight", "right"];
+    recIdx = 2;
+  } else if (info.kind === "uturn") {
+    laneKinds = ["uturn", "straight", "straight"];
+    recIdx = 0;
+  } else if (info.kind === "straight") {
+    laneKinds = ["left", "straight", "right"];
+    recIdx = 1;
+  }
+  lanesEl.innerHTML = laneKinds.map((k, idx) => {
+    const isRec = idx === recIdx;
+    return `<div class="lane-box ${isRec ? "rec" : ""}">${arrowSvg(k, isRec ? "#ffffff" : "#94a3b8")}</div>`;
+  }).join("");
+
+  const hasRealLanes = nav && nav.numberOfLanes > 0;
+  const modeNote = hasRealLanes ? "高精车道匹配" : "未做车道匹配 · 引导为推断";
+  const tlNote = showTrafficLights ? ` · 红绿灯 ${p.trafficLights || 0} 个` : "";
+  document.getElementById("tbtSub").innerHTML =
+    `剩余 <b>${(distDest / 1000).toFixed(1)} km</b> · ${info.laneHint} · ${modeNote}${tlNote}`;
+  card.classList.remove("hidden");
+}
+
+function wgs84ToGcj02(lat, lon) {
+  if (lon < 72.004 || lon > 137.8347 || lat < 0.8293 || lat > 55.8271) return [lat, lon];
+  const a = 6378245.0, ee = 0.00669342162296594323;
+  const x = lon - 105.0, y = lat - 35.0;
+  let dlat = -100 + 2*x + 3*y + 0.2*y*y + 0.1*x*y + 0.2*Math.sqrt(Math.abs(x));
+  dlat += (20*Math.sin(6*x*Math.PI) + 20*Math.sin(2*x*Math.PI))*2/3;
+  dlat += (20*Math.sin(y*Math.PI) + 40*Math.sin(y/3*Math.PI))*2/3;
+  dlat += (160*Math.sin(y/12*Math.PI) + 320*Math.sin(y*Math.PI/30))*2/3;
+  let dlon = 300 + x + 2*y + 0.1*x*x + 0.1*x*y + 0.1*Math.sqrt(Math.abs(x));
+  dlon += (20*Math.sin(6*x*Math.PI) + 20*Math.sin(2*x*Math.PI))*2/3;
+  dlon += (20*Math.sin(x*Math.PI) + 40*Math.sin(x/3*Math.PI))*2/3;
+  dlon += (150*Math.sin(x/12*Math.PI) + 300*Math.sin(x/30*Math.PI))*2/3;
+  const rad = lat / 180 * Math.PI;
+  let magic = Math.sin(rad); magic = 1 - ee * magic * magic;
+  const sq = Math.sqrt(magic);
+  dlat = (dlat * 180) / ((a * (1 - ee)) / (magic * sq) * Math.PI);
+  dlon = (dlon * 180) / (a / sq * Math.cos(rad) * Math.PI);
+  return [lat + dlat, lon + dlon];
+}
+
+function latLonToWorld(lat, lon, z) {
+  const n = Math.pow(2, z) * 256;
+  const x = (lon + 180) / 360 * n;
+  const rad = lat * Math.PI / 180;
+  const y = (1 - Math.log(Math.tan(rad) + 1 / Math.cos(rad)) / Math.PI) / 2 * n;
+  return [x, y];
+}
+
+function worldToLatLon(wx, wy, z) {
+  const n = Math.pow(2, z) * 256;
+  const lon = wx / n * 360 - 180;
+  const lat = Math.atan(Math.sinh(Math.PI * (1 - 2 * wy / n))) * 180 / Math.PI;
+  return [lat, lon];
+}
+
+function getTile(z, x, y) {
+  const style = satelliteMode ? "6" : "8";
+  const key = `${style}/${z}/${x}/${y}`;
+  if (tileCache.has(key)) return tileCache.get(key);
+  const img = new Image();
+  img.crossOrigin = "anonymous";
+  const sub = ((x + y) & 3) + 1;
+  img.src = `https://webrd0${sub}.is.autonavi.com/appmaptile?lang=zh_cn&size=1&scale=1&style=${style}&x=${x}&y=${y}&z=${z}`;
+  if (satelliteMode) {
+    img.src = `https://webst0${sub}.is.autonavi.com/appmaptile?style=6&x=${x}&y=${y}&z=${z}`;
+  }
+  img.onload = () => draw();
+  tileCache.set(key, img);
+  return img;
+}
+
+function resize() {
+  const dpr = Math.min(window.devicePixelRatio || 1, 2);
+  canvas.width = Math.round(window.innerWidth * dpr);
+  canvas.height = Math.round(window.innerHeight * dpr);
+  ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+  draw();
+}
+window.addEventListener("resize", resize);
+
+function draw() {
+  const W = window.innerWidth, H = window.innerHeight;
+  ctx.fillStyle = "#16202a";
+  ctx.fillRect(0, 0, W, H);
+
+  const [cx, cy] = latLonToWorld(centerLat, centerLon, zoom);
+  const left = cx - W / 2, top = cy - H / 2;
+  const maxT = Math.pow(2, zoom);
+  const tx0 = Math.floor(left / 256), tx1 = Math.floor((left + W) / 256);
+  const ty0 = Math.floor(top / 256), ty1 = Math.floor((top + H) / 256);
+
+  for (let tx = tx0; tx <= tx1; tx++) {
+    for (let ty = ty0; ty <= ty1; ty++) {
+      if (ty < 0 || ty >= maxT) continue;
+      const wx = ((tx % maxT) + maxT) % maxT;
+      const img = getTile(zoom, wx, ty);
+      if (img.complete && img.naturalWidth > 0) {
+        ctx.drawImage(img, Math.floor(tx * 256 - left), Math.floor(ty * 256 - top), 256, 256);
+      }
+    }
+  }
+
+  const toXY = (lat, lon) => {
+    const [wx, wy] = latLonToWorld(lat, lon, zoom);
+    return [wx - left, wy - top];
+  };
+
+  // BYD HD map green coverage tile bbox + fine grid
+  if (showHdGrid && hdMapData && hdMapData.bbox) {
+    const [minLat, minLon, maxLat, maxLon] = hdMapData.bbox;
+    const [x1, y1] = toXY(maxLat, minLon);
+    const [x2, y2] = toXY(minLat, maxLon);
+    const bw = x2 - x1, bh = y2 - y1;
+    ctx.save();
+    ctx.fillStyle = "rgba(16, 185, 129, 0.14)";
+    ctx.fillRect(x1, y1, bw, bh);
+    // Fine green grid lines inside HD coverage box
+    ctx.strokeStyle = "rgba(16, 185, 129, 0.35)";
+    ctx.lineWidth = 1;
+    const cols = 10, rows = 8;
+    ctx.beginPath();
+    for (let i = 1; i < cols; i++) {
+      const gx = x1 + (bw * i) / cols;
+      ctx.moveTo(gx, y1); ctx.lineTo(gx, y2);
+    }
+    for (let j = 1; j < rows; j++) {
+      const gy = y1 + (bh * j) / rows;
+      ctx.moveTo(x1, gy); ctx.lineTo(x2, gy);
+    }
+    ctx.stroke();
+    ctx.strokeStyle = "rgba(16, 185, 129, 0.9)";
+    ctx.lineWidth = 1.6;
+    ctx.strokeRect(x1, y1, bw, bh);
+    ctx.restore();
+  }
+
+  // BYD HD map road polylines
+  if (showHdRoads && hdMapData && hdMapData.roads) {
+    ctx.save();
+    ctx.strokeStyle = "#0ea5e9";
+    ctx.lineWidth = 3.2;
+    ctx.lineJoin = "round"; ctx.lineCap = "round";
+    for (const r of hdMapData.roads) {
+      if (!r.pts || r.pts.length < 2) continue;
+      ctx.beginPath();
+      r.pts.forEach(([la, lo], i) => {
+        const [x, y] = toXY(la, lo);
+        if (i === 0) ctx.moveTo(x, y); else ctx.lineTo(x, y);
+      });
+      ctx.stroke();
+    }
+    ctx.restore();
+  }
+
+  // Historical driving trail
+  if (showTrail && trailPts.length >= 2) {
+    ctx.save();
+    ctx.strokeStyle = "rgba(56, 189, 248, 0.85)";
+    ctx.lineWidth = 3;
+    ctx.lineJoin = "round"; ctx.lineCap = "round";
+    ctx.beginPath();
+    trailPts.forEach(([la, lo], i) => {
+      const [x, y] = toXY(la, lo);
+      if (i === 0) ctx.moveTo(x, y); else ctx.lineTo(x, y);
+    });
+    ctx.stroke();
+    ctx.restore();
+  }
+
+  // Active navigation route polylines
+  if (currentRoute && currentRoute.paths && currentRoute.paths.length) {
+    currentRoute.paths.forEach((p, idx) => {
+      if (idx === selectedPathIdx || !p.polyline || p.polyline.length < 2) return;
+      ctx.beginPath();
+      p.polyline.forEach(([la, lo], i) => {
+        const [x, y] = toXY(la, lo);
+        if (i === 0) ctx.moveTo(x, y); else ctx.lineTo(x, y);
+      });
+      ctx.strokeStyle = "rgba(100,116,139,0.55)"; ctx.lineWidth = 5; ctx.lineJoin = "round"; ctx.stroke();
+    });
+    const sel = currentRoute.paths[selectedPathIdx] || currentRoute.paths[0];
+    if (sel && sel.polyline && sel.polyline.length >= 2) {
+      ctx.beginPath();
+      sel.polyline.forEach(([la, lo], i) => {
+        const [x, y] = toXY(la, lo);
+        if (i === 0) ctx.moveTo(x, y); else ctx.lineTo(x, y);
+      });
+      ctx.strokeStyle = "#ffffff"; ctx.lineWidth = 8.5; ctx.lineJoin = "round"; ctx.lineCap = "round"; ctx.stroke();
+      ctx.strokeStyle = "#0284c7"; ctx.lineWidth = 5.5; ctx.stroke();
+
+      // Destination marker
+      const [dx, dy] = toXY(currentRoute.destGcj[0], currentRoute.destGcj[1]);
+      ctx.fillStyle = "#ef4444"; ctx.beginPath(); ctx.arc(dx, dy, 8, 0, Math.PI * 2); ctx.fill();
+      ctx.strokeStyle = "#fff"; ctx.lineWidth = 2.5; ctx.stroke();
+    }
+  }
+
+  // Car position arrow
+  const [ox, oy] = toXY(originGcj[0], originGcj[1]);
+  ctx.save();
+  ctx.translate(ox, oy);
+  ctx.rotate((headingDeg || 0) * Math.PI / 180);
+  ctx.fillStyle = "#0284c7";
+  ctx.strokeStyle = "#ffffff";
+  ctx.lineWidth = 2.2;
+  ctx.beginPath();
+  ctx.moveTo(0, -12); ctx.lineTo(9, 10); ctx.lineTo(0, 5); ctx.lineTo(-9, 10); ctx.closePath();
+  ctx.fill(); ctx.stroke();
+  ctx.restore();
+}
+
+// Pan & zoom
+let dragging = false, lastX = 0, lastY = 0;
+canvas.addEventListener("mousedown", e => { dragging = true; lastX = e.clientX; lastY = e.clientY; });
+window.addEventListener("mouseup", () => { dragging = false; });
+window.addEventListener("mousemove", e => {
+  if (!dragging) return;
+  followCar = false;
+  document.getElementById("followBtn").classList.remove("on");
+  const [cx, cy] = latLonToWorld(centerLat, centerLon, zoom);
+  [centerLat, centerLon] = worldToLatLon(cx - (e.clientX - lastX), cy - (e.clientY - lastY), zoom);
+  lastX = e.clientX; lastY = e.clientY;
+  draw();
+});
+canvas.addEventListener("wheel", e => {
+  e.preventDefault();
+  zoom = Math.max(4, Math.min(18, zoom + (e.deltaY < 0 ? 1 : -1)));
+  draw();
+}, { passive: false });
+canvas.addEventListener("dblclick", e => {
+  const [cx, cy] = latLonToWorld(centerLat, centerLon, zoom);
+  const [lat, lon] = worldToLatLon(cx - window.innerWidth/2 + e.clientX, cy - window.innerHeight/2 + e.clientY, zoom);
+  originGcj = [lat, lon];
+  document.getElementById("searchMsg").textContent = `已设临时起点: ${lat.toFixed(5)}, ${lon.toFixed(5)}`;
+  draw();
+});
+
+// Right-side capsule buttons
+document.getElementById("mapStyleBtn").onclick = e => {
+  satelliteMode = !satelliteMode;
+  e.target.textContent = satelliteMode ? "卫星影像" : "2D 矢量";
+  e.target.classList.toggle("on", !satelliteMode);
+  draw();
+};
+document.getElementById("hdToggleBtn").onclick = e => {
+  showHdRoads = !showHdRoads;
+  e.target.classList.toggle("on", showHdRoads);
+  draw();
+};
+document.getElementById("gridToggleBtn").onclick = e => {
+  showHdGrid = !showHdGrid;
+  e.target.classList.toggle("on", showHdGrid);
+  draw();
+};
+document.getElementById("trailToggleBtn").onclick = e => {
+  showTrail = !showTrail;
+  e.target.classList.toggle("on", showTrail);
+  draw();
+};
+document.getElementById("laneToggleBtn").onclick = e => {
+  showLaneCard = !showLaneCard;
+  e.target.classList.toggle("on", showLaneCard);
+  renderTbtCard();
+};
+document.getElementById("tlToggleBtn").onclick = e => {
+  showTrafficLights = !showTrafficLights;
+  e.target.classList.toggle("on", showTrafficLights);
+  renderTbtCard();
+};
+document.getElementById("followBtn").onclick = e => {
+  followCar = !followCar;
+  e.target.classList.toggle("on", followCar);
+  if (followCar) { centerLat = originGcj[0]; centerLon = originGcj[1]; draw(); }
+};
+document.getElementById("hdFitBtn").onclick = () => {
+  if (!hdMapData || !hdMapData.bbox) return;
+  const [minLat, minLon, maxLat, maxLon] = hdMapData.bbox;
+  followCar = false;
+  document.getElementById("followBtn").classList.remove("on");
+  centerLat = (minLat + maxLat) / 2;
+  centerLon = (minLon + maxLon) / 2;
+  zoom = 16;
+  draw();
+};
+document.getElementById("zoomIn").onclick = () => { zoom = Math.min(18, zoom + 1); draw(); };
+document.getElementById("zoomOut").onclick = () => { zoom = Math.max(4, zoom - 1); draw(); };
+
+// Key modal
+const keyModal = document.getElementById("keyModal");
+document.getElementById("keyBtn").onclick = () => keyModal.classList.remove("hidden");
+document.getElementById("closeKeyBtn").onclick = () => keyModal.classList.add("hidden");
+document.getElementById("saveKeyBtn").onclick = async () => {
+  const key = document.getElementById("keyInput").value.trim();
+  if (!key) { document.getElementById("keyStatus").textContent = "请输入高德 Web服务 Key"; return; }
+  const r = await fetch("/api/gaode/config", { method: "POST", headers: {"Content-Type": "application/json"}, body: JSON.stringify({ amapWebKey: key }) });
+  const d = await r.json();
+  document.getElementById("keyStatus").textContent = d.ok ? "保存成功！" : (d.error || "保存失败");
+  if (d.ok) {
+    document.getElementById("keyInput").value = "";
+    document.getElementById("keyBtn").classList.add("ok");
+    document.getElementById("keyBtn").textContent = "⚙ 高德Key ✓";
+    setTimeout(() => keyModal.classList.add("hidden"), 600);
+  }
+};
+
+// Search, autocomplete & routing
+let tipTimer = null;
+let tipSeq = 0;
+
+async function doTips(q) {
+  const resEl = document.getElementById("searchResults");
+  const msg = document.getElementById("searchMsg");
+  const kw = (q || "").trim();
+  if (!kw) {
+    resEl.classList.add("hidden");
+    resEl.innerHTML = "";
+    return;
+  }
+  const mySeq = ++tipSeq;
+  try {
+    const loc = `${originGcj[1].toFixed(6)},${originGcj[0].toFixed(6)}`;
+    const r = await fetch(`/api/gaode/tips?q=${encodeURIComponent(kw)}&location=${encodeURIComponent(loc)}`);
+    const d = await r.json();
+    if (mySeq !== tipSeq) return;
+    if (!d.ok || !d.tips || !d.tips.length) return;
+    msg.textContent = `联想推荐 ${d.tips.length} 项，点击直接导航`;
+    resEl.innerHTML = "";
+    resEl.classList.remove("hidden");
+    d.tips.forEach(t => {
+      const el = document.createElement("div");
+      el.className = "res-item";
+      el.innerHTML = `<div class="res-title">${t.name}</div><div class="res-sub">${t.district || ""} ${t.address || ""}</div>`;
+      el.onclick = () => {
+        document.getElementById("searchInput").value = t.name;
+        if (t.gcjLat != null && t.gcjLon != null) {
+          doRoute(t);
+        } else {
+          doSearch();
+        }
+      };
+      resEl.appendChild(el);
+    });
+  } catch (_) {}
+}
+
+async function doSearch() {
+  clearTimeout(tipTimer);
+  tipSeq++;
+  const q = document.getElementById("searchInput").value.trim();
+  if (!q) return;
+  const msg = document.getElementById("searchMsg");
+  const resEl = document.getElementById("searchResults");
+  msg.textContent = "搜索中...";
+  const loc = `${originGcj[1].toFixed(6)},${originGcj[0].toFixed(6)}`;
+  const r = await fetch(`/api/gaode/search?q=${encodeURIComponent(q)}&location=${encodeURIComponent(loc)}`);
+  const d = await r.json();
+  if (!d.ok) {
+    msg.textContent = d.error || "搜索失败";
+    if (String(d.error || "").includes("AmapWebKey")) keyModal.classList.remove("hidden");
+    return;
+  }
+  msg.textContent = `找到 ${d.pois.length} 个地点，点击开始导航`;
+  resEl.innerHTML = "";
+  resEl.classList.remove("hidden");
+  d.pois.forEach(p => {
+    const el = document.createElement("div");
+    el.className = "res-item";
+    el.innerHTML = `<div class="res-title">${p.name}</div><div class="res-sub">${p.cityname} ${p.address}</div>`;
+    el.onclick = () => {
+      document.getElementById("searchInput").value = p.name;
+      doRoute(p);
+    };
+    resEl.appendChild(el);
+  });
+}
+
+async function doRoute(poi) {
+  const msg = document.getElementById("searchMsg");
+  const resEl = document.getElementById("searchResults");
+  resEl.classList.add("hidden");
+  msg.textContent = `正在算路 → ${poi.name}...`;
+  const r = await fetch("/api/gaode/route", {
+    method: "POST", headers: {"Content-Type": "application/json"},
+    body: JSON.stringify({ origLat: originGcj[0], origLon: originGcj[1], destLat: poi.gcjLat, destLon: poi.gcjLon, destName: poi.name }),
+  });
+  const d = await r.json();
+  if (!d.ok) { msg.textContent = d.error || "算路失败"; return; }
+  currentRoute = d; currentPoi = poi; selectedPathIdx = 0;
+  followCar = false; document.getElementById("followBtn").classList.remove("on");
+  centerLat = (originGcj[0] + poi.gcjLat) / 2;
+  centerLon = (originGcj[1] + poi.gcjLon) / 2;
+  zoom = 13; draw();
+
+  const p0 = d.paths[0];
+  const ptCount = p0 && p0.polyline ? p0.polyline.length : 0;
+  msg.textContent = `导航中: ${poi.name} · ${ptCount} 点路线`;
+  document.getElementById("navActions").classList.remove("hidden");
+
+  const schemeRow = document.getElementById("schemeRow");
+  schemeRow.innerHTML = "";
+  if (d.paths.length > 1) {
+    d.paths.slice(0, 3).forEach((p, idx) => {
+      const btn = document.createElement("button");
+      btn.className = "scheme-btn" + (idx === 0 ? " active" : "");
+      btn.textContent = `方案${idx+1} ${(p.distanceM/1000).toFixed(1)}km`;
+      btn.onclick = () => {
+        selectedPathIdx = idx;
+        schemeRow.querySelectorAll(".scheme-btn").forEach((n, i) => n.classList.toggle("active", i === idx));
+        const pc = p.polyline ? p.polyline.length : 0;
+        msg.textContent = `导航中: ${poi.name} · ${pc} 点路线`;
+        renderTbtCard();
+        draw();
+      };
+      schemeRow.appendChild(btn);
+    });
+  }
+  renderTbtCard();
+}
+
+document.getElementById("exitNavBtn").onclick = async () => {
+  currentRoute = null; currentPoi = null;
+  document.getElementById("tbtCard").classList.add("hidden");
+  document.getElementById("navActions").classList.add("hidden");
+  document.getElementById("searchResults").classList.add("hidden");
+  document.getElementById("searchMsg").textContent = "已退出导航";
+  try { await fetch("/api/gaode/stop", { method: "POST" }); } catch (_) {}
+  draw();
+};
+document.getElementById("searchBtn").onclick = doSearch;
+const searchInputEl = document.getElementById("searchInput");
+searchInputEl.addEventListener("keydown", e => { if (e.key === "Enter") doSearch(); });
+searchInputEl.addEventListener("input", e => {
+  clearTimeout(tipTimer);
+  const val = e.target.value;
+  if (!val.trim()) {
+    document.getElementById("searchResults").classList.add("hidden");
+    return;
+  }
+  tipTimer = setTimeout(() => doTips(val), 250);
+});
+
+async function init() {
+  try {
+    const cr = await fetch("/api/gaode/config");
+    const cd = await cr.json();
+    if (cd.hasKey) { document.getElementById("keyBtn").classList.add("ok"); document.getElementById("keyBtn").textContent = "⚙ 高德Key ✓"; }
+    if (cd.lastLat && cd.lastLon) { originGcj = wgs84ToGcj02(cd.lastLat, cd.lastLon); centerLat = originGcj[0]; centerLon = originGcj[1]; }
+  } catch (_) {}
+  try {
+    const hr = await fetch("/api/gaode/hdmap", { cache: "no-store" });
+    if (hr.ok) {
+      hdMapData = await hr.json();
+      if (hdMapData.bbox) {
+        const [a, b, c, d] = hdMapData.bbox;
+        centerLat = (a + c) / 2; centerLon = (b + d) / 2;
+        document.getElementById("bottomStatus").textContent = `实时定位 + 高德底图 + BYD 高精路网（${hdMapData.roadCount} 条道路 / ${hdMapData.pointCount} 点位）`;
+      }
+    }
+  } catch (_) {}
+  resize();
+}
+
+const TL_TEXT = { 0: "--", 1: "红灯", 2: "黄灯", 3: "绿灯" };
+const TL_CLS  = { 0: "", 1: "red", 2: "amber", 3: "ok" };
+
+async function pollDevice() {
+  try {
+    const [sr, nr] = await Promise.all([fetch("/api/state"), fetch("/api/nav_status")]);
+    if (sr.ok) {
+      const s = await sr.json();
+      const g = s.gps;
+      document.getElementById("hudSpd").textContent = Math.round(Number(s.vEgoKph || (g ? (g.speed || 0)*3.6 : 0)));
+      if (g) {
+        const rtk = g.rtkState || "NO_FIX";
+        document.getElementById("hudSat").textContent = `${g.satellites ?? 0} 颗`;
+        document.getElementById("hudAcc").textContent = g.hAcc != null ? `${Number(g.hAcc).toFixed(2)} m` : "--";
+        document.getElementById("hudHdop").textContent = g.hdop != null ? Number(g.hdop).toFixed(2) : "--";
+        const rtkEl = document.getElementById("hudRtk");
+        rtkEl.textContent = rtk;
+        rtkEl.className = (rtk === "RTK_FIXED" || rtk === "RTK_INTEGER") ? "ok" : (rtk === "RTK_FLOAT" ? "float" : "");
+      }
+      if (g && g.hasFix && (g.lat !== 0 || g.lon !== 0)) {
+        hasLiveGps = true;
+        originGcj = wgs84ToGcj02(g.lat, g.lon);
+        headingDeg = g.bearingDeg || 0;
+        const last = trailPts[trailPts.length - 1];
+        if (!last || Math.abs(last[0] - originGcj[0]) > 0.000015 || Math.abs(last[1] - originGcj[1]) > 0.000015) {
+          trailPts.push([originGcj[0], originGcj[1]]);
+          if (trailPts.length > 600) trailPts.shift();
+        }
+        if (followCar) { centerLat = originGcj[0]; centerLon = originGcj[1]; }
+        document.getElementById("hudLon").textContent = g.lon.toFixed(6);
+        document.getElementById("hudLat").textContent = g.lat.toFixed(6);
+        document.getElementById("hudAlt").textContent = `${Number(g.alt || 0).toFixed(1)} m`;
+        document.getElementById("hudHdg").textContent = `${Math.round(g.bearingDeg || 0)}°`;
+        draw();
+      }
+    }
+    if (nr.ok) {
+      const n = await nr.json();
+      liveNavState = n;
+      const chip = document.getElementById("bydBridgeChip");
+      if (n.bridgeAlive) {
+        const stTxt = (n.nav && n.nav.naviStatusText) ? `(${n.nav.naviStatusText})` : "";
+        chip.textContent = `BYD地图桥: 在线${stTxt}`;
+      } else {
+        chip.textContent = "BYD地图桥: 待机";
+      }
+      chip.classList.toggle("ok", !!n.bridgeAlive);
+
+      const tlEl = document.getElementById("hudTl");
+      const tlSt = (n.nav && n.nav.trafficLightStatus) ? n.nav.trafficLightStatus : 0;
+      tlEl.textContent = TL_TEXT[tlSt] || "--";
+      tlEl.className = TL_CLS[tlSt] || "";
+
+      if (currentRoute) renderTbtCard();
+    }
+  } catch (_) {}
+  setTimeout(pollDevice, 1500);
+}
+
+init();
+pollDevice();
+</script>
+</body>
+</html>

@@ -1,0 +1,230 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+  <title>ES200 OP 投屏设置</title>
+  <style>
+    :root {
+      --bg: #0b0f16;
+      --card: #141c28;
+      --border: #263449;
+      --text: #edf3fb;
+      --muted: #8ea3be;
+      --accent: #22c57e;
+      --blue: #3b82f6;
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "Microsoft YaHei", sans-serif;
+      background: var(--bg);
+      color: var(--text);
+      padding: 18px 16px 40px;
+    }
+    .wrap { max-width: 640px; margin: 0 auto; }
+    header {
+      display: flex; justify-content: space-between; align-items: center;
+      margin-bottom: 16px;
+    }
+    h1 { font-size: 20px; margin: 0; }
+    .badge {
+      font-size: 12px; padding: 4px 10px; border-radius: 999px;
+      background: #1a2738; color: var(--muted); border: 1px solid var(--border);
+    }
+    .badge.live { color: #7ef2ba; border-color: #1f7a53; background: #102a20; }
+    .card {
+      background: var(--card); border: 1px solid var(--border);
+      border-radius: 14px; padding: 16px; margin-bottom: 14px;
+    }
+    .card h2 { font-size: 14px; color: var(--muted); margin: 0 0 12px; font-weight: 600; }
+    .seg { display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; }
+    .seg.two { grid-template-columns: repeat(2, 1fr); }
+    button.opt {
+      padding: 11px 8px; border-radius: 10px; border: 1px solid var(--border);
+      background: #0f1621; color: var(--text); font-size: 14px; cursor: pointer;
+    }
+    button.opt.active {
+      border-color: var(--accent); background: #102b21; color: #9cf7cb; font-weight: 600;
+    }
+    .row {
+      display: flex; justify-content: space-between; align-items: center;
+      gap: 12px; margin-top: 10px;
+    }
+    input[type="range"] { flex: 1; accent-color: var(--accent); }
+    .url-box {
+      display: flex; gap: 8px; align-items: center;
+      background: #0c121b; border: 1px solid var(--border);
+      border-radius: 10px; padding: 10px 12px; margin-top: 8px;
+    }
+    .url-box code {
+      flex: 1; font-size: 13px; color: #93c5fd; word-break: break-all;
+    }
+    .btn {
+      padding: 9px 14px; border-radius: 9px; border: 0; cursor: pointer;
+      font-size: 13px; font-weight: 600; text-decoration: none; text-align: center;
+    }
+    .btn-primary { background: var(--blue); color: #fff; }
+    .btn-green { background: var(--accent); color: #062115; }
+    .hint { font-size: 12px; color: var(--muted); margin: 8px 0 0; line-height: 1.5; }
+    .toast {
+      position: fixed; bottom: 18px; left: 50%; transform: translateX(-50%);
+      background: #1a293d; color: #fff; padding: 9px 16px; border-radius: 999px;
+      border: 1px solid var(--border); font-size: 13px; opacity: 0; transition: opacity .2s;
+      pointer-events: none;
+    }
+    .toast.show { opacity: 1; }
+  </style>
+</head>
+<body>
+  <div class="wrap">
+    <header>
+      <h1>ES200 OP 投屏设置</h1>
+      <span id="encBadge" class="badge">编码器待机</span>
+    </header>
+
+    <section class="card">
+      <h2>1. 画面布局（切换不中断编码）</h2>
+      <div class="seg" data-field="layout">
+        <button class="opt" data-val="fullscreen">OP 全屏</button>
+        <button class="opt" data-val="op_left">左 OP 右地图</button>
+        <button class="opt" data-val="op_right">左地图右 OP</button>
+      </div>
+      <div class="row" style="margin-top:14px;">
+        <span style="font-size:13px;color:var(--muted);">分屏 OP 占比</span>
+        <div class="seg" data-field="opRatio" style="flex:1;max-width:260px;">
+          <button class="opt" data-val="50">50%</button>
+          <button class="opt" data-val="60">60%</button>
+          <button class="opt" data-val="70">70%</button>
+        </div>
+      </div>
+      <p class="hint">保持 1920×1080 20fps 输出。分屏时 OP 画面 16:9 等比缩放不裁切，下方保留状态与提示区。</p>
+    </section>
+
+    <section class="card">
+      <h2>2. 频道与画质（Car TV / 浏览器）</h2>
+      <div class="seg two" data-field="channelFormat">
+        <button class="opt" data-val="hls">Car TV: H.264 HLS（推荐）</button>
+        <button class="opt" data-val="ts">Car TV: 连续 MPEG-TS</button>
+      </div>
+      <div class="seg two" data-field="previewFormat" style="margin-top:10px;">
+        <button class="opt" data-val="h264_fmp4">手机预览: H.264 fMP4</button>
+        <button class="opt" data-val="mjpeg">手机预览: MJPEG 兜底</button>
+      </div>
+      <div class="row" style="margin-top:14px;">
+        <span style="font-size:13px;color:var(--muted);">码率</span>
+        <input id="bitrateSlider" type="range" min="2000" max="10000" step="500" value="5000" />
+        <strong id="bitrateLabel" style="min-width:74px;text-align:right;">5.0 Mbps</strong>
+      </div>
+      <p class="hint">本页面仅修改参数，不会启动第二路视频编码。</p>
+    </section>
+
+    <section class="card">
+      <h2>3. Car TV 订阅地址（动态适配当前热点 IP）</h2>
+      <div class="url-box">
+        <code id="m3uUrl">加载中...</code>
+        <button id="copyBtn" class="btn btn-primary" type="button">复制</button>
+      </div>
+      <div class="row" style="margin-top:12px;">
+        <a class="btn btn-green" href="/preview" style="flex:1;">打开纯净手机预览 →</a>
+      </div>
+      <p class="hint" id="statusLine">编码器状态读取中...</p>
+    </section>
+  </div>
+  <div id="toast" class="toast"></div>
+
+  <script>
+    let current = {};
+    const toastEl = document.getElementById("toast");
+    function showToast(msg) {
+      toastEl.textContent = msg;
+      toastEl.classList.add("show");
+      clearTimeout(showToast._t);
+      showToast._t = setTimeout(() => toastEl.classList.remove("show"), 1800);
+    }
+
+    function renderSettings(cfg) {
+      current = cfg;
+      document.querySelectorAll("[data-field]").forEach(group => {
+        const field = group.dataset.field;
+        const val = String(cfg[field]);
+        group.querySelectorAll("button.opt").forEach(btn => {
+          btn.classList.toggle("active", btn.dataset.val === val);
+        });
+      });
+      const br = Number(cfg.bitrateKbps || 5000);
+      document.getElementById("bitrateSlider").value = br;
+      document.getElementById("bitrateLabel").textContent = (br / 1000).toFixed(1) + " Mbps";
+    }
+
+    async function refreshStatus() {
+      try {
+        const res = await fetch("/api/display/status");
+        const data = await res.json();
+        renderSettings(data.settings);
+        document.getElementById("m3uUrl").textContent = data.urls.m3u;
+        const p = data.pipeline;
+        const badge = document.getElementById("encBadge");
+        if (p.running) {
+          badge.textContent = `运行中 · ${p.activeOutput} (${p.encoder || "init"})`;
+          badge.classList.add("live");
+        } else {
+          badge.textContent = "编码器待机（无客户端）";
+          badge.classList.remove("live");
+        }
+        const hw = p.probe && p.probe.hardware ? "硬件" : "软件";
+        const encName = (p.probe && p.probe.encoder) || "未检测到";
+        document.getElementById("statusLine").textContent =
+          `可用 H.264 编码器: ${encName} (${hw}) | HLS 分片: ${p.hlsSegmentsReady} | 源: ${p.source}`;
+      } catch (e) {
+        document.getElementById("statusLine").textContent = "无法连接域控服务";
+      }
+    }
+
+    async function patchSettings(patch) {
+      const res = await fetch("/api/display/settings", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(patch),
+      });
+      const data = await res.json();
+      if (data.ok) {
+        renderSettings(data.settings);
+        showToast("已更新设置");
+        refreshStatus();
+      }
+    }
+
+    document.querySelectorAll("[data-field]").forEach(group => {
+      const field = group.dataset.field;
+      group.querySelectorAll("button.opt").forEach(btn => {
+        btn.addEventListener("click", () => {
+          const val = field === "opRatio" ? Number(btn.dataset.val) : btn.dataset.val;
+          patchSettings({ [field]: val });
+        });
+      });
+    });
+
+    const slider = document.getElementById("bitrateSlider");
+    slider.addEventListener("input", () => {
+      document.getElementById("bitrateLabel").textContent = (Number(slider.value) / 1000).toFixed(1) + " Mbps";
+    });
+    slider.addEventListener("change", () => {
+      patchSettings({ bitrateKbps: Number(slider.value) });
+    });
+
+    document.getElementById("copyBtn").addEventListener("click", async () => {
+      const text = document.getElementById("m3uUrl").textContent;
+      try {
+        await navigator.clipboard.writeText(text);
+        showToast("已复制 op.m3u 订阅地址");
+      } catch {
+        showToast("请长按地址手动复制");
+      }
+    });
+
+    refreshStatus();
+    setInterval(refreshStatus, 2500);
+  </script>
+</body>
+</html>

@@ -1,0 +1,8 @@
+[Unit]
+Description=Ensure the single BYD camera preview pipeline is running
+
+[Service]
+Type=oneshot
+User=root
+ExecStart=/bin/sh /userdata/cambridge/ensure_camera_pipeline.sh
+TimeoutStartSec=120

@@ -1,0 +1,27 @@
+[Unit]
+Description=BYD IMU and GNSS to openpilot cereal bridge
+Wants=com.byd.systemd.imuAccess.service com.byd.systemd.gnssAccess.service
+After=com.byd.systemd.imuAccess.service com.byd.systemd.gnssAccess.service
+StartLimitIntervalSec=60
+StartLimitBurst=10
+
+[Service]
+Type=simple
+User=root
+WorkingDirectory=/userdata/sunnypilot
+Environment=PYTHONPATH=/userdata/sunnypilot
+Environment=PYTHONUNBUFFERED=1
+Environment=LD_LIBRARY_PATH=/dimw/lib
+Environment=VSOMEIP_CONFIGURATION=/dimw/config/someip/vsomeip.json
+Environment=VSOMEIP_APPLICATION_NAME=byd_openpilot_sensor_bridge
+Environment=COMMONAPI_CONFIG=/dimw/config/someip/commonapi.ini
+Environment=COMMONAPI_SOMEIP_CONFIG=/dimw/config/someip/commonapi-someip.ini
+Environment=BYD_ACCEL_SCALE=9.80665
+Environment=BYD_GYRO_SCALE=0.017453292519943295
+ExecStart=/applog/sunnypilot/.venv/bin/python -u /userdata/cambridge/sensors/byd_sensor_bridge.py
+Restart=on-failure
+RestartSec=5s
+TimeoutStopSec=5s
+
+[Install]
+WantedBy=multi-user.target

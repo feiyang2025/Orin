@@ -1,0 +1,336 @@
+import ctypes.util
+import glob
+import os
+import shlex
+import shutil
+import subprocess
+import sys
+from SCons.Script import Action, Value
+from openpilot.common.transformations.camera import _ar_ox_fisheye, _os_fisheye
+from openpilot.common.transformations.model import MEDMODEL_INPUT_SIZE, DM_INPUT_SIZE
+from openpilot.system.camerad.cameras.nv12_info import get_nv12_info
+from openpilot.selfdrive.modeld.model_registry import scan_pc_models, is_split_type, get_compile_overrides
+
+
+Import('env', 'arch')
+
+COMMA_HARDWARE = os.path.isfile('/AGNOS')
+
+# 每个模型编译都要把整张 onnx/tinygrad 图读进内存, host+GPU 显存能吃掉好几个 GB。
+# SCons 的 SideEffect() 不提供互斥, 所以之前"共享一个 side-effect 文件"的写法仍然会让
+# 多个模型同时编译, 机器直接被压死。这里对整条编译命令上真正的 flock: 后一个编译排队等待,
+# 而不是和前一个抢内存。
+model_compile_lock = File("models/.model_compile.lock").abspath
+
+def serialize_compile(cmd):
+  # 没有超时的 flock + 编译进程卡死 = 整个 build 永远停在最后一个目标上(实测能挂一下午)。
+  # timeout 到点先 TERM 再 KILL; 排队时先在 stderr 提示, 不再表现成静默冻结。
+  # 两个 shell 坑: 1) 这是 SCons Action 字符串, 不能出现字面 $( / $(( (SCons 会做变量替换,
+  #    报 "Unbalanced $(/$)"), 所以秒数在 python 里算死; 2) timeout 后面必须是可执行文件,
+  #    不能直接放 "VAR=x python3 ..." 这种 shell 前缀赋值, 所以要再包一层 bash -c。
+  lock = shlex.quote(model_compile_lock)
+  timeout_min = int(os.environ.get("MODEL_COMPILE_TIMEOUT_MIN", "120"))
+  inner = f"timeout -k 60 {timeout_min * 60} bash -c {shlex.quote(cmd)}" if shutil.which("timeout") else cmd
+  note = (f"flock -n -x {lock} -c true >/dev/null 2>&1 || "
+          f"echo '  [compile] another model compile holds the model lock, waiting (limit {timeout_min}m)' >&2; ")
+  return f'{note}flock -x {lock} -c {shlex.quote("bash -c " + shlex.quote(inner))}'
+
+# PC GPU 检测顺序: CUDA > QCOM(设备上) > CL(OpenCL) > AMD(ROCm) > CPU。
+# tinygrad 的 Device 列表对 Intel/AMD 集显不一定报出 OpenCL/ROCm, 所以自己探一遍。
+# 用子进程探测, 退出时顺手释放 GPU 的锁。构建脚本的 python 可能没装 tinygrad, 探测失败
+# 就退回后面的库/设备文件检查, 不能让 SCons 直接崩在这里。
+def probe_devices():
+  try:
+    out = subprocess.run(
+      [sys.executable, '-c', 'from tinygrad import Device\nprint("\\n".join(Device.get_available_devices()))'],
+      capture_output=True, text=True, check=True).stdout
+    return set(out.strip().splitlines())
+  except Exception as e:
+    print(f"modeld: tinygrad device probe failed ({e}), falling back to library/device checks")
+    return set()
+
+def detect_gpu_device(devices):
+  # Tegra(Jetson/Orin): nvdcv 没有 /dev/nvidiactl, libcuda 在多架构 tegra 子目录,
+  # 而 L4T 自带 NVIDIA OpenCL ICD(clinfo 输出含 nvidia), 不在 CL 分支前拦住
+  # 就会把 Orin 编成 CL。tinygrad 侧同样要 LD_LIBRARY_PATH 带 tegra 目录才找得到
+  # libcuda.so.1, 见部署脚本。
+  if os.path.exists('/etc/nv_tegra_release') or os.path.exists('/usr/lib/aarch64-linux-gnu/tegra/libcuda.so.1'):
+    return 'CUDA', 'DEV=CUDA'
+
+  # 1. CUDA
+  try:
+    if 'CUDA' in devices or ctypes.util.find_library('cuda') or ctypes.util.find_library('cudart'):
+      return 'CUDA', 'DEV=CUDA'
+  except Exception:
+    pass
+
+  # 2. QCOM (comma 设备)
+  if 'QCOM' in devices:
+    return 'QCOM', 'DEV=QCOM IMAGE=1 FLOAT16=1 NOLOCALS=1 JIT_BATCH_SIZE=0 OPENPILOT_HACKS=1'
+
+  # 3. OpenCL (PC 上 Intel/AMD 集显最稳)
+  try:
+    result = subprocess.run(['clinfo'], capture_output=True, text=True, timeout=5)
+    if result.returncode == 0:
+      output = result.stdout.lower()
+      if 'amd' in output or 'radeon' in output or 'intel' in output or 'nvidia' in output:
+        return 'CL', 'DEV=CL'
+  except Exception:
+    pass
+
+  # 4. AMD ROCm (没有 OpenCL 时)
+  try:
+    if 'AMD' in devices or os.path.exists('/dev/kfd'):
+      return 'AMD', 'DEV=AMD'
+  except Exception:
+    pass
+
+  # 5. lspci 兜底
+  try:
+    result = subprocess.run(['lspci'], capture_output=True, text=True, timeout=5)
+    if result.returncode == 0:
+      output = result.stdout.lower()
+      if 'nvidia' in output:
+        return 'CUDA', 'DEV=CUDA'
+      if 'amd' in output or 'radeon' in output:
+        return ('AMD', 'DEV=AMD') if os.path.exists('/dev/kfd') else ('CL', 'DEV=CL')
+      if 'intel' in output and ('vga' in output or '3d' in output):
+        return 'CL', 'DEV=CL'
+  except Exception:
+    pass
+
+  # 6. CPU 兜底
+  return ('CPU', 'DEV=CPU') if arch == 'Darwin' else ('CPU', 'DEV=CPU:LLVM')
+
+if arch == 'comma_arm64':
+  tg_backend, tg_flags = 'QCOM', 'DEV=QCOM IMAGE=1 FLOAT16=1 NOLOCALS=1 JIT_BATCH_SIZE=0 OPENPILOT_HACKS=1'
+elif arch == 'Darwin':
+  # Use Apple's clang for the CPU helper runtime without requiring libLLVM.
+  # JIT=2 disables graph batching, which produces incorrect outputs after buffers change.
+  tg_backend, tg_flags = 'CPU', 'DEV=METAL HCQ_RUNTIME_DEV=CPU:CLANG JIT=2'
+else:
+  # stock 模型和文件夹模型一样走自动探测的 PC GPU(CUDA > OpenCL > AMD > CPU)。
+  # 之前非 CUDA 机器固定用 CPU:LLVM 是为了避开 AMD ROCm 编出的 NaN; CL 路径已经
+  # 用 compile_onnx.py 的加载自检验证过, 所以 Intel/AMD 集显也用 OpenCL 跑推理。
+  tg_backend, tg_flags = detect_gpu_device(probe_devices())
+print(f"modeld: stock models compiled with backend {tg_backend} ({tg_flags})")
+
+# 文件夹模型(PC models)走探测到的 GPU: CUDA > QCOM > CL > AMD > CPU。
+# stock 模型不用这套结果, 见上面的注释(CPU:LLVM 才是没装 CUDA 时验证过的路径)。
+pc_gpu_backend, pc_gpu_flags = detect_gpu_device(probe_devices())
+print(f"modeld: PC folder models default to backend {pc_gpu_backend} ({pc_gpu_flags})")
+
+# TODO: add GCC support to tinygrad?
+# CPU:LLVM 后端需要 libLLVM; 只有真的选中它时才要求装 LLVM(CUDA/CL/AMD 不需要)。
+if arch not in ('comma_arm64', 'Darwin') and tg_backend == 'CPU' and ctypes.util.find_library('LLVM') is None:
+  print("\033[93mmodeld: LLVM not found, skipping tinygrad model compilation. Install LLVM or use a GPU backend.\033[0m")
+  Return()
+
+# CUDA 在某些 GPU 上加载不了超高分辨率的 warp kernel(CUDA_ERROR_ILLEGAL_ADDRESS: module load
+# failed); AMD/Intel 集显走 OpenCL 没问题, 所以只在 CUDA 构建里把这几个分辨率剔掉。
+# 真要用没编过的分辨率时, modeld 运行时会显式报错。
+if tg_backend == 'CUDA':
+  excluded = [(3840, 2160), (2560, 1440)]
+else:
+  excluded = []
+
+camera_configs = [(c.width, c.height) for c in (_ar_ox_fisheye, _os_fisheye)]
+# PC 上摄像头分辨率由环境决定, 想给文件夹模型多编几个分辨率就设
+#   MODELD_CAMERA_RES='1928x1208,1280x720'
+# (每多一个分辨率就多一个 warp JIT, pkl 更大、编译更久)
+model_camera_configs = list(camera_configs)
+for res in (r.strip() for r in os.environ.get('MODELD_CAMERA_RES', '').split(',')):
+  if not res:
+    continue
+  w, h = (int(x) for x in res.lower().split('x'))
+  if (w, h) not in model_camera_configs:
+    model_camera_configs.append((w, h))
+model_camera_configs = [c for c in model_camera_configs if c not in excluded]
+if excluded:
+  print(f"modeld: {tg_backend} build excludes {['%dx%d' % c for c in excluded]}; "
+        f"compiling models for {[f'{w}x{h}' for w, h in model_camera_configs]}")
+
+lenv = env.Clone()
+lenv.PrependENVPath('PYTHONPATH', Dir('#tinygrad_repo').abspath)
+
+tinygrad_root = env.Dir("#").abspath
+tinygrad_files = ["#"+x for x in glob.glob(env.Dir("#tinygrad_repo").relpath + "/**", recursive=True, root_dir=tinygrad_root)
+                  if 'pycache' not in x and os.path.isfile(os.path.join(tinygrad_root, x))]
+
+# tinygrad calls brew which needs a $HOME in the env
+mac_brew_string = f'HOME={os.path.expanduser("~")}' if arch == 'Darwin' else ''
+# build on all cores
+taskset = 'taskset -c 0-7 ' if arch == 'comma_arm64' else ''
+
+warp_deps = [File("#openpilot/system/camerad/cameras/nv12_info.py")]
+compiler = Dir('#tinygrad_repo/examples/openpilot').abspath
+
+# 巨型 stateful 模型(BigVIEW 这类)在 tinygrad_repo(12 月快照)的 CUDA 后端上执行会死锁: 快照把
+# CUDA 设备切到了 HCQ 仿真提交(与 NV ioctl 同架构), 685-kernel 图首跑队列堵死(实测 strace 挂死
+# 窗口内 0 次 GPU ioctl, 宿主睡在提交程序里; EAGER/单队列/CUBIN/LAUNCH_BLOCKING 全部无效)。
+# 参考仓库(/home/dengjian/Sunnypilot, 分支 tn-pc-rebased-new, vendor 成 tinygrad_tn/)仍是传统
+# CUDA 后端(逐 kernel cuLaunchKernel), 同一块卡几分钟编完 BigVIEW, 实测 warm ~59ms, 社区 Orin
+# <40ms 也是这条链。所以 CUDA 大模型统一走 tinygrad_tn + compile_tn.py(产物 {metadata,run} pkl +
+# sidecar json, worker 端由 json 里的 tinygrad_root 选 fork)。AMD/CL 维持现有链路不动。
+# (tinygrad_legacy = 更老 API 的历史路线, 本机裸 CUDA 51-65ms, 已不再用于新产物; 未入库。)
+# tinygrad_tn 是正式子模块: cbwgij1988/tinygrad_repo 的 cuda-tn-snapshot 分支
+# (= 参考项目 tn-pc-rebased-new@b0e7dbe8b 的单 commit 无历史快照, 逐文件一致)。
+# 新机器 git clone --recursive / git submodule update --init 即可拉齐; 升级方法见 .gitmodules 注释。
+legacy_root = Dir('#tinygrad_tn').abspath
+legacy_compiler = File("#openpilot/selfdrive/modeld/compile_tn.py").abspath
+legacy_tinygrad_root = env.Dir("#").abspath
+legacy_tinygrad_files = ["#"+x for x in glob.glob(env.Dir("#tinygrad_tn").relpath + "/**", recursive=True, root_dir=legacy_tinygrad_root)
+                         if 'pycache' not in x and os.path.isfile(os.path.join(legacy_tinygrad_root, x))]
+
+def compile_model(onnx_path, pkl_path):
+  onnx_path, target_pkl_path = File(onnx_path).abspath, File(pkl_path).abspath
+  cmd = (f'{tg_flags} {mac_brew_string} {taskset}python3 "{compiler}/compile_onnx.py" '
+         f'"{onnx_path}" "{target_pkl_path}" --out-of-band --benchmark-runs 1')
+  lenv.Command(
+    target_pkl_path,
+    tinygrad_files + [onnx_path, Value(cmd)],
+    Action(serialize_compile(cmd), "  [ONNX] $TARGET"),
+  )
+
+if not os.getenv('SKIP_TINYGRAD_COMPILE'):
+  # DM 功能已禁用（见 process_config.py），不再编译 dmonitoring 模型。
+  # 本机 OpenCL 下 compile3.py 的 JIT 校验也必然失败。
+  # compile_model('models/dmonitoring_model.onnx', 'models/dmonitoring_model_tinygrad.pkl')
+  compile_model('models/driving_supercombo.onnx', 'models/driving_tinygrad.pkl')
+
+model_w, model_h = MEDMODEL_INPUT_SIZE
+for cam_w, cam_h in camera_configs:
+  warp_pkl_path = File(f"models/driving_warp_{cam_w}x{cam_h}_tinygrad.pkl").abspath
+  stride, y_height, uv_height, _ = get_nv12_info(cam_w, cam_h)
+  cmd = (f'{tg_flags} {mac_brew_string} {taskset}python3 "{compiler}/compile_warp.py" '
+         f'--frame {cam_w},{cam_h},{stride},{y_height},{uv_height},{stride * (y_height + uv_height)} '
+         f'--warp-to {model_w}x{model_h} --layout yuv420 --frames 2 '
+         f'--output {warp_pkl_path}')
+  lenv.Command(warp_pkl_path, tinygrad_files + warp_deps + [Value(cmd)], serialize_compile(cmd))
+
+# DM warp 也一并跳过：dmonitoringmodeld 在 PC 上不启动。
+# dm_w, dm_h = DM_INPUT_SIZE
+# for cam_w, cam_h in [] if os.getenv('SKIP_TINYGRAD_COMPILE') else camera_configs:
+#   dm_pkl_path = File(f"models/dm_warp_{cam_w}x{cam_h}_tinygrad.pkl").abspath
+#   stride, y_height, uv_height, frame_size = get_nv12_info(cam_w, cam_h)
+#   cmd = (f'{tg_flags} {mac_brew_string} python3 "{compiler}/compile_warp.py" '
+#          f'--frame {cam_w},{cam_h},{stride},{y_height},{uv_height},{frame_size} --warp-to {dm_w}x{dm_h} '
+#          f'--layout luma --border-fill 16 --transform-device NPY --output {dm_pkl_path}')
+#   lenv.Command(dm_pkl_path, tinygrad_files + warp_deps + [Value(cmd)], cmd)
+
+# ********** 文件夹模型(PC models) **********
+# models/<ModelName>/ 放一份 onnx 就会被自动发现, 目录名就是模型名:
+#   models/<ModelName>/<anything>.onnx            -> supercombo 模型
+#   models/<ModelName>/<x>_vision.onnx + *_policy.onnx -> split / 多 policy 模型
+# 编译产物 models/<ModelName>/<ModelName>_tinygrad.pkl, 由 sunnypilot 的 modeld_v2 编译器生成
+# (带 warp JIT, 一个 pkl 里包含所有 --camera-resolutions)。
+# 想只编某一个: MODELD_MODELS=BigVIEW scons -j4
+pc_models = scan_pc_models()
+only_models = {name.strip() for name in os.environ.get('MODELD_MODELS', '').split(',') if name.strip()}
+if only_models:
+  if missing := sorted(only_models - set(pc_models)):
+    print(f"modeld: MODELD_MODELS names not found: {', '.join(missing)}")
+  print(f"modeld: MODELD_MODELS={','.join(sorted(only_models))}")
+
+modeld_v2_compiler = File("#openpilot/sunnypilot/modeld_v2/compile_modeld.py").abspath
+modeld_v2_deps = tinygrad_files + [
+  File("#openpilot/sunnypilot/modeld_v2/compile_modeld.py"),
+  File("#openpilot/sunnypilot/modeld_v2/plain_artifact_compiler.py"),
+  File("#openpilot/sunnypilot/modeld_v2/stock_dependencies.py"),
+  File("#openpilot/sunnypilot/modeld_v2/helpers.py"),
+  File("#openpilot/selfdrive/modeld/model_registry.py"),
+  File("#openpilot/selfdrive/modeld/model_opt.py"),
+  File("#openpilot/selfdrive/modeld/compile_onnx_opt.py"),
+  File("#openpilot/common/file_chunker.py"),
+] + warp_deps
+
+camera_res_args = ' '.join(f'{cw}x{ch}' for cw, ch in model_camera_configs)
+
+def build_pc_model(spec):
+  # 模型可以在 model_registry.COMPILE_OVERRIDES 里钉住自己的 backend(而不是自动探测的那个);
+  # AMD 专属的那套 override 在非 AMD 机器上会被 get_compile_overrides 退回默认方案。
+  ovr = get_compile_overrides(spec.name)
+  cmd_flags = f'DEV={b}' if (b := ovr.backend) is not None else pc_gpu_flags
+  if ovr.env:
+    cmd_flags = ' '.join([*ovr.env, cmd_flags])
+  chosen = b if b is not None else pc_gpu_backend
+  if chosen in ('AMD', 'CL'):
+    # 本分支缺 pc-port 的 model_opt.py(gemm-rewrite/conv-as-matmul 等 ONNX 重写)。实测:
+    # DEV=AMD 直接编 stateful supercombo, 编译进程自己的输出是对的, 但把 pkl 重新加载再
+    # lower_and_compile 时会死在 tinygrad 的 extern 解析(KeyError: 'cpu_amd_usb_host'),
+    # 小模型则直接全 NaN。用 MODELD_MODELS=名字 可以把单个模型排除出构建。
+    print(f"modeld: {spec.name} -> {chosen}: 本分支没有 ONNX 重写(model_opt), "
+          f"这个 backend 编出来的 pkl 大概率无法加载; CUDA/QCOM 不受影响")
+  pkl_path = File(str(spec.pkl_path)).abspath
+  if is_split_type(spec.model_type):
+    policies = [(name, p) for attr, name in [('policy_onnx', 'policy-onnx'),
+                                             ('on_policy_onnx', 'on-policy-onnx'),
+                                             ('off_policy_onnx', 'off-policy-onnx')]
+                if (p := getattr(spec, attr)) is not None]
+    model_type = 'vision_policy' if len(policies) == 1 else 'vision_multi_policy'
+    onnx_args = f'--vision-onnx {spec.vision_onnx} ' + ' '.join(f'--{flag} {p}' for flag, p in policies)
+  else:
+    model_type, onnx_args = 'supercombo', f'--supercombo-onnx {spec.supercombo_onnx}'
+
+  if is_split_type(spec.model_type):
+    cmd = (f'{cmd_flags} {mac_brew_string} {taskset}python3 "{modeld_v2_compiler}" '
+           f'--model-type {model_type} '
+           f'--model-size {model_w}x{model_h} '
+           f'--camera-resolutions {camera_res_args} '
+           f'{onnx_args} '
+           f'--output "{pkl_path}"')
+  else:
+    # supercombo(含 new_img + state_*_q 的 stateful 导出)走 tinygrad 自带的 openpilot 编译器:
+    # 它直接按 onnx 的输入/输出建 JIT, 产出的 {metadata,run,input_specs,output_specs} 正是
+    # modeld.py 加载时读的结构。
+    # MODELD_RETARGETABLE=1 会额外剥掉编译好的 kernel 二进制, 换成第一次加载时按当前设备重编
+    # (CUDA/AMD/QCOM 之间可以共用同一份 pkl, 代价是首次加载要编译)。
+    retargetable = ' --retargetable' if os.getenv('MODELD_RETARGETABLE') else ''
+    if chosen == 'CUDA':
+      # 见文件头 legacy_root 注释: CUDA 大模型走参考项目同款传统后端(tinygrad_tn + compile_tn.py)。
+      # TC 旋钮是实测出来的(5060 Ti, compile_tn bench, 6 帧流式对 ORT cos>=0.999996):
+      #   默认 TC_OPT=0 时全图几乎零 tensor core(USE_TC=0 对照与默认打平), 31.4ms;
+      #   TC_OPT=2 放开多 reduce 轴 GEMM 只值 ~2ms; 关键在 TC_THIN_UPCAST=131072(薄 M GEMM 用
+      #   2x2 per-thread tile), 31.4 -> 24.6ms (-22%)。TC_LOCAL_N=2 无增益, 未采用。
+      # conv2mm protobuf 改写(compile_tn --conv2mm, 9/57 Conv -> f32 MatMul; 其余 48 个是
+      # depthwise, 本来就是带宽核) 22.9ms; 再叠 ALLOW_TF32=1 让 fp32 MatMul 上 TF32 TC:
+      # 20.6ms, 追平 NV ioctl 后端(20.96)。TF32 组 6 帧流式对 ORT cos>=0.999996, 已采用。
+      cmd = (f'DEV=CUDA TC_OPT=2 TC_THIN_UPCAST=131072 ALLOW_TF32=1 PYTHONPATH={shlex.quote(legacy_root)} {mac_brew_string} {taskset}'
+             f'python3 "{legacy_compiler}" "{spec.supercombo_onnx}" "{pkl_path}" --conv2mm')
+    else:
+      # opts(ONNX 重写)走 compile_onnx_opt.py 包装: 它在 stock compile_onnx.py 之上
+      # 注入 model_opt.get_optimized_ops, 不碰 tinygrad 子模块。folder 模型的 supercombo
+      # 导出都是 stateful(new_img + state_*_q), conv2mm 一律用 fp32 累加器
+      # (state_feat_q 受不了 fp16 累加, plan 会漂数米)。AMD/CL 保留原路径: 它们的
+      # fp16-io/feat-precast 由参考项目 compile_modeld 处理, 这里静默丢弃会误导。
+      if ovr.opts and chosen not in ('AMD', 'CL'):
+        opt_compiler = File("#openpilot/selfdrive/modeld/compile_onnx_opt.py").abspath
+        opt_args = ' '.join(f'--opt {o}' for o in ovr.opts) + ' --conv-fp32-accum'
+        cmd = (f'{cmd_flags} {mac_brew_string} {taskset}python3 "{opt_compiler}" '
+               f'"{spec.supercombo_onnx}" "{pkl_path}" --out-of-band --benchmark-runs 1{retargetable} {opt_args}')
+      else:
+        cmd = (f'{cmd_flags} {mac_brew_string} {taskset}python3 "{compiler}/compile_onnx.py" '
+               f'"{spec.supercombo_onnx}" "{pkl_path}" --out-of-band --benchmark-runs 1{retargetable}')
+  onnx_deps = [File(str(p)).abspath for p in spec.onnx_paths]
+  # backend 与 stock 不同时(比如 NVIDIA 机器上 BigVIEW 钉到 NV), stock warp pkl 是 tg_backend
+  # (CUDA)编的, 在该模型的 modeld 进程里加载会直接设备不匹配。给模型目录编一份专属 warp
+  # (helpers.warp_pkl_path 支持 models/<Name>/warp_<w>x<h>_tinygrad.pkl, 存在即优先)。
+  if not is_split_type(spec.model_type) and chosen != tg_backend:
+    for cw, ch in model_camera_configs:
+      own_warp = File(f"models/{spec.name}/warp_{cw}x{ch}_tinygrad.pkl").abspath
+      stride, y_height, uv_height, _ = get_nv12_info(cw, ch)
+      wcmd = (f'DEV={chosen} {mac_brew_string} {taskset}python3 "{compiler}/compile_warp.py" '
+              f'--frame {cw},{ch},{stride},{y_height},{uv_height},{stride * (y_height + uv_height)} '
+              f'--warp-to {model_w}x{model_h} --layout yuv420 --frames 2 --output {own_warp}')
+      lenv.Command(own_warp, tinygrad_files + warp_deps + [Value(wcmd)],
+                   Action(serialize_compile(wcmd), f"  [WARP] {spec.name} {cw}x{ch}"))
+  deps = (legacy_tinygrad_files + [File(legacy_compiler)] if not is_split_type(spec.model_type) and chosen == 'CUDA'
+          else tinygrad_files) + modeld_v2_deps + onnx_deps + [Value(cmd)]
+  return lenv.Command(pkl_path, deps,
+                      Action(serialize_compile(cmd), f"  [MODEL] {spec.name}"))
+
+if not os.getenv('SKIP_TINYGRAD_COMPILE'):
+  for name, spec in sorted(pc_models.items()):
+    if only_models and name not in only_models:
+      continue
+    build_pc_model(spec)

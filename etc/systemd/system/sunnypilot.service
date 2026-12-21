@@ -1,0 +1,24 @@
+[Unit]
+Description=Sunnypilot / Openpilot Manager (BYD Orin)
+After=multi-user.target cambridge-cfg.service com.byd.systemd.cameraAccess.service com.byd.systemd.imageCodec.service op-bridge.service jetson-vnc.service trt-daemon-bigview.service com.byd.systemd.imuAccess.service com.byd.systemd.gnssAccess.service com.byd.systemd.vehicleAccess.service mmt.maf.map_provider.service
+Wants=op-bridge.service jetson-vnc.service trt-daemon-bigview.service byd-camera-stream-watchdog.service
+
+[Service]
+Type=simple
+User=root
+WorkingDirectory=/userdata/sunnypilot
+Environment=HOME=/home/nvidia
+Environment=DISPLAY=:99
+Environment=XDG_CACHE_HOME=/applog/sunnypilot/cache
+Environment=COMMA_CACHE=/applog/sunnypilot/comma_cache/
+ExecStartPre=/bin/sleep 5
+ExecStart=/bin/bash /userdata/sunnypilot/launch_pc.sh
+Restart=always
+RestartSec=10
+KillMode=control-group
+TimeoutStopSec=15
+StandardOutput=append:/applog/sunnypilot/sunnypilot_service.log
+StandardError=append:/applog/sunnypilot/sunnypilot_service.log
+
+[Install]
+WantedBy=multi-user.target

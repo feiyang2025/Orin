@@ -1,0 +1,43 @@
+{
+  "accel_input_unit": "g",
+  "accel_scale_mps2_per_unit": 9.80665,
+  "calibration_policy": "3stage_instant_boot_drift_guard_auto_xy",
+  "checked_unix": 1797164054,
+  "created_unix": 1796295439,
+  "gravity_magnitude_mps2": 9.843985630201214,
+  "gravity_sensor_mps2": [
+    -0.004826057219230768,
+    -0.25647333092067304,
+    9.84064282591875
+  ],
+  "gyro_bias_sensor_raw": [
+    -0.060700549450549444,
+    0.01916509271978022,
+    0.05244857486263737
+  ],
+  "gyro_scale_rps_per_unit": 0.017453292519943295,
+  "orientation_status": "gravity_corrected",
+  "sensor_to_vehicle": [
+    [
+      0.9999995720401232,
+      0.0007715435877031248,
+      0.0005105291998332002
+    ],
+    [
+      -0.0007845828189685066,
+      0.9996602441363427,
+      0.02605342056372287
+    ],
+    [
+      -0.0004902543949702841,
+      -0.02605380996634297,
+      0.9996604216617104
+    ]
+  ],
+  "stationary_accel_norm_std_mps2": 0.03243824199017479,
+  "stationary_gyro_std_raw": 0.06349225092006036,
+  "stationary_samples": 182,
+  "version": 1,
+  "xy_calibrated": false,
+  "xy_status": "pending_motion_learning"
+}

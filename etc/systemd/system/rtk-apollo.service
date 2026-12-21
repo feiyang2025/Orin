@@ -1,0 +1,19 @@
+[Unit]
+Description=Apollo RTK (from 39001) - self NTRIP to yunbaitech 8401
+After=network-online.service
+
+[Service]
+Type=simple
+User=root
+WorkingDirectory=/userdata/rtk_kit
+Environment=LD_LIBRARY_PATH=/userdata/rtk_kit/libs:/dimw/lib:/usr/lib
+Environment=CYBER_PATH=/userdata/rtk_kit
+Environment=CYBER_DOMAIN_ID=80
+Environment=CYBER_IP=192.168.195.3
+Environment=GLOG_log_dir=/userdata/rtk_kit/logs
+ExecStart=/userdata/rtk_kit/mainboard -d modules/drivers/conf/rtk_onboard.dag
+Restart=on-failure
+RestartSec=5
+
+[Install]
+WantedBy=multi-user.target
