@@ -72,11 +72,11 @@
   const COCKPIT_BAR = 84;
   const COCKPIT_TOP = COCKPIT_BAR + 24;
   const COCKPIT_MARGIN = 40;
-  const COCKPIT_WIDTH = 560;
+  const COCKPIT_WIDTH = 440;
   // The left card carries the cluster, and its row is the tightest fit of the
   // layout, so it is the narrower of the two; the right card keeps the width its
   // two-column trip block needs.
-  const COCKPIT_WIDTH_LEFT = 500;
+  const COCKPIT_WIDTH_LEFT = 400;
   const COCKPIT_LEFT = COCKPIT_MARGIN;
   const COCKPIT_PAD = 26;
   const COCKPIT_GAP = 22;
@@ -103,8 +103,8 @@
   // `glass` wraps it in a card; `minimal` draws it straight on the picture.
   const MODERN_MARGIN = 28;
   const MODERN_TOP = 26;
-  const MODERN_CARD_WIDTH = 556;
-  const MODERN_CARD_HEIGHT = 284;
+  const MODERN_CARD_WIDTH = 448;
+  const MODERN_CARD_HEIGHT = 264;
 
   // SelfdriveState.Status -> the word the onroad UI uses for it.
   const STATUS_LABEL = {
@@ -297,6 +297,39 @@
       pillBg: "rgba(8, 24, 30, 0.74)",
       pillBorder: "rgba(120, 220, 245, 0.30)",
       telemetry: "rgba(248, 251, 253, 0.94)",
+    },
+    "sunnypilot-arc": {
+      font: FONT_STACK,
+      arc: true,
+      engaged: "#38d694",
+      disengaged: "#94a3b8",
+      override: "#f5b041",
+      latOnly: "#29d3e6",
+      longOnly: "#a855f7",
+      white: "#f8fafc",
+      grey: "#cbd5e1",
+      darkGrey: "#64748b",
+      border: {
+        engaged: "#0f2e24",
+        disengaged: "#0b1220",
+        override: "#2b1f0d",
+        lat_only: "#0c2832",
+        long_only: "#201334",
+      },
+      headerAlpha: 0,
+      borderRoundness: 0.04,
+      path: [
+        [0.0, "rgba(139, 92, 246, 0.56)"],
+        [0.42, "rgba(124, 96, 255, 0.44)"],
+        [1.0, "rgba(110, 130, 255, 0.0)"],
+      ],
+      pathOutline: "rgba(147, 197, 253, 0.45)",
+      pathOutlineWidth: 2.5,
+      panel: "rgba(11, 22, 36, 0.80)",
+      panelBorder: "rgba(160, 200, 255, 0.22)",
+      divider: "rgba(255, 255, 255, 0.14)",
+      muted: "rgba(214, 226, 240, 0.68)",
+      accent: "#38bdf8",
     },
   };
 
@@ -507,6 +540,14 @@
       this.navHint = hint || null;
     }
 
+    setLaneMatch(lm) {
+      this.laneMatch = lm || null;
+    }
+
+    setNavBar(info) {
+      this.navBar = info || null;
+    }
+
     currentTurn() {
       const h = this.navHint;
       return this.arArrowOverlay && h && h.valid && h.symbol && h.guideAction !== 8 &&
@@ -708,7 +749,8 @@
         this.drawModel();
         this.drawFade();
         const turn = this.currentTurn();
-        if (turn) this.drawArTurnBadge(turn);
+        if (turn && !this.skin().arc) this.drawArTurnBadge(turn);
+        if (this.arArrowOverlay) this.drawArLaneGuidance(video, turn);
         ctx.restore();
       }
       this.drawHud(state.hud);
@@ -893,7 +935,7 @@
         } else {
           // Pure stock/skin default band when AR overlay is off
           let style;
-          if (skin.modern || skin.cockpit) {
+          if (skin.modern || skin.cockpit || skin.arc) {
             style = this.verticalGradient(skin.path);
           } else if (toggles.rainbowPath && data.lateralActive) {
             style = this.rainbowGradient();
@@ -903,7 +945,9 @@
             style = this.verticalGradient(skin.path);
           }
           this.fillPolygon(path, style);
-          if (skin.modern) {
+          if (skin.arc) {
+            this.strokePath(path, skin);
+          } else if (skin.modern) {
             this.strokePath(path, skin);
             this.drawPathChevrons(path.left, path.right, skin);
           } else if (skin.cockpit) {
@@ -1207,18 +1251,30 @@
     turnBadgeBox(hint) {
       const video = this.videoRect();
       const point = this.turnAnchor(hint);
-      const scale = Math.min(video.w/390,Math.max(.44,this.k*.91));
-      const bw = 338*scale, bh = 110*scale;
+      const scale = Math.min(video.w/420,Math.max(.42,this.k*.76));
+      const bw = 288*scale, bh = 80*scale;
       const anchored = point && point[0]>=video.x+bw/2 && point[0]<=video.x+video.w-bw/2 &&
         point[1]>=video.y+bh*1.6 && point[1]<=video.y+video.h;
-      const ax = anchored ? point[0] : video.x+video.w/2;
-      // Keep the stock speed, unit and limit sign clear even when the
-      // projected intersection rises towards the top of the image.
-      const stock = !this.skin().modern && !this.skin().cockpit;
-      const underSpeed = Math.abs(ax-this.cx()) < bw/2+115*this.k;
-      const minY = video.y+(stock ? (underSpeed ? 356 : 283) : 165)*this.k+bh/2;
-      const ay = clamp(anchored ? point[1]-bh*1.60 : video.y+video.h*.405,
-        minY,video.y+video.h-bh/2);
+      const skinObj = this.skin();
+      const stock = !skinObj.modern && !skinObj.cockpit && !skinObj.arc;
+      let defaultX = video.x + video.w / 2;
+      let defaultY = video.y + video.h * .405;
+      let minY = video.y + 165 * this.k + bh / 2;
+      if (stock) {
+        // Align capsule bottom flush with the left MAX/limit card bottom border (ref y = 242).
+        const stockCy = this.y(242) - bh / 2;
+        minY = stockCy;
+        defaultY = stockCy;
+      } else if (skinObj.cockpit) {
+        // Keep turn capsule cleanly centered inside the corridor between left & right cockpit cards.
+        const g = this.cockpitGuideRect(0);
+        defaultX = g.x + g.w / 2;
+        defaultY = g.y + g.h / 2 + 10 * this.k;
+        minY = g.y + bh / 2;
+      }
+      const ax = anchored ? point[0] : defaultX;
+      const ay = clamp(anchored ? point[1] - bh * 1.60 : defaultY,
+        minY, video.y + video.h - bh / 2);
       return {ax,ay,bw,bh,scale};
     }
 
@@ -1231,15 +1287,15 @@
       ctx.globalAlpha = clamp(this.arArrowOpacity || 0.95, 0.1, 1.0);
       ctx.translate(ax,ay);
       ctx.scale(scale,scale);
-      ctx.shadowColor="rgba(255,196,56,.78)";
-      ctx.shadowBlur=20*scale;
+      ctx.shadowColor="rgba(255,196,56,.32)";
+      ctx.shadowBlur=10*scale;
       ctx.beginPath();
-      if (ctx.roundRect) ctx.roundRect(-169,-55,338,110,55);
-      else ctx.rect(-169,-55,338,110);
-      ctx.fillStyle="rgba(12,22,30,.88)";
+      if (ctx.roundRect) ctx.roundRect(-144,-40,288,80,40);
+      else ctx.rect(-144,-40,288,80);
+      ctx.fillStyle="rgba(10,18,26,.78)";
       ctx.fill();
-      ctx.strokeStyle="#ffe08a";
-      ctx.lineWidth=3;
+      ctx.strokeStyle="rgba(255,224,138,.68)";
+      ctx.lineWidth=2.0;
       ctx.stroke();
       ctx.shadowBlur=0;
       ctx.textAlign="center";
@@ -1247,8 +1303,8 @@
       const action=hint.guideAction;
       if (action===1 || action===2) {
         ctx.save();
-        ctx.translate(-94,0);
-        ctx.scale(action===1?1:-1,1);
+        ctx.translate(-82,0);
+        ctx.scale(action===1?0.78:-0.78,0.78);
         ctx.beginPath();
         ctx.moveTo(25,32);
         ctx.lineTo(25,2);
@@ -1267,15 +1323,107 @@
         ctx.restore();
       } else {
         ctx.fillStyle="#ffda73";
-        ctx.font='700 56px "Inter", "Carrot CJK", "Symbols", sans-serif';
-        ctx.fillText(sym,-95,0,95);
+        ctx.font='700 46px "Inter", "Carrot CJK", "Symbols", sans-serif';
+        ctx.fillText(sym,-82,0,82);
       }
       const gold=ctx.createLinearGradient(0,-30,0,32);
       gold.addColorStop(0,"#fffef2");
       gold.addColorStop(1,"#ffda73");
       ctx.fillStyle=gold;
-      ctx.font='700 60px "Inter", "Carrot CJK", sans-serif';
-      ctx.fillText(distTxt,43,1,182);
+      ctx.font='700 50px "Inter", "Carrot CJK", sans-serif';
+      ctx.fillText(distTxt,34,1,158);
+      const lm = hint.laneMatch || this.laneMatch;
+      if (lm && lm.matched && lm.guidance) {
+        const sub = `${lm.laneLabel || ""} · ${lm.guidance.actionHint || ""}`;
+        ctx.font='600 22px "Inter", "Carrot CJK", sans-serif';
+        ctx.fillStyle = lm.guidance.changeDir === "keep" ? "#86efac" : "#7dd3fc";
+        ctx.fillText(sub, 0, 62, 320);
+      }
+      ctx.restore();
+    }
+
+    drawArLaneGuidance(video, turn) {
+      const lm = (turn && turn.laneMatch) || this.laneMatch;
+      if (!lm || !lm.matched || !lm.guidance) return;
+      const ctx = this.ctx;
+      const g = lm.guidance;
+      const cx = video.x + video.w * 0.5;
+      const baseY = video.y + video.h * 0.72;
+      const sc = clamp(video.w / 1280, 0.55, 1.15);
+      const alpha = clamp(this.arArrowOpacity || 0.95, 0.1, 1.0);
+      ctx.save();
+
+      // 1. Solid/double/curb edge alert glow bars + badge
+      if (lm.leftLineAlert || lm.rightLineAlert) {
+        const pulse = 0.55 + 0.45 * Math.sin(this.now * 10);
+        ctx.save();
+        ctx.globalAlpha = alpha * pulse;
+        const side = lm.leftLineAlert ? -1 : 1;
+        const x0 = cx + side * video.w * 0.24;
+        const x1 = cx + side * video.w * 0.10;
+        const grad = ctx.createLinearGradient(x0, baseY + 80 * sc, x1, baseY - 120 * sc);
+        grad.addColorStop(0, "rgba(239, 68, 68, 0.95)");
+        grad.addColorStop(1, "rgba(239, 68, 68, 0.0)");
+        ctx.strokeStyle = grad;
+        ctx.lineWidth = 10 * sc;
+        ctx.lineCap = "round";
+        ctx.beginPath();
+        ctx.moveTo(x0, baseY + 70 * sc);
+        ctx.lineTo(x1, baseY - 110 * sc);
+        ctx.stroke();
+        ctx.restore();
+        const alertTxt = lm.leftLineAlert ? "⚠ 逼近左侧实线" : "⚠ 逼近右侧实线";
+        ctx.save();
+        ctx.globalAlpha = alpha;
+        const bw = 220 * sc, bh = 38 * sc;
+        this.roundedRect(cx - bw / 2, video.y + 84 * sc, bw, bh, 19 * sc,
+          "rgba(127,29,29,0.88)", "#ef4444", 2 * sc);
+        this.text(alertTxt, cx, video.y + 84 * sc + bh / 2, 18 * sc, "#fecaca", 700);
+        ctx.restore();
+      }
+
+      // 2. Animated lateral lane-change AR chevron arrows
+      if (g.changeDir === "left" || g.changeDir === "right") {
+        const dir = g.changeDir === "left" ? -1 : 1;
+        const isSolidBlock = (g.changeDir === "left" && lm.lStyle && lm.lStyle !== "dashed" && lm.lStyle !== "virtual") ||
+                             (g.changeDir === "right" && lm.rStyle && lm.rStyle !== "dashed" && lm.rStyle !== "virtual");
+        const color = isSolidBlock ? "#fbbf24" : "#34d399";
+        const phase = (this.now * 2.2) % 1;
+        for (let i = 0; i < 3; i++) {
+          const p = (phase + i / 3) % 1;
+          const fade = Math.sin(p * Math.PI);
+          const ox = dir * (40 + p * 120) * sc;
+          const oy = baseY - 40 * sc;
+          ctx.save();
+          ctx.translate(cx + ox, oy);
+          ctx.scale(dir, 1);
+          ctx.globalAlpha = alpha * fade * 0.92;
+          ctx.strokeStyle = color;
+          ctx.shadowColor = color;
+          ctx.shadowBlur = 12 * sc;
+          ctx.lineWidth = 7 * sc;
+          ctx.lineCap = "round"; ctx.lineJoin = "round";
+          ctx.beginPath();
+          ctx.moveTo(-14 * sc, -26 * sc);
+          ctx.lineTo(14 * sc, 0);
+          ctx.lineTo(-14 * sc, 26 * sc);
+          ctx.stroke();
+          ctx.restore();
+        }
+      }
+
+      // 3. Compact bottom lane status pill (visible even when no SD turn card is up)
+      if (!turn) {
+        const conflict = lm.fusion && lm.fusion.conflict && lm.fusion.conflict !== "none";
+        const label = `${lm.laneLabel} · ${g.actionHint}` + (conflict ? ` · 融合${lm.fusion.conflict === "severe" ? "冲突" : "微偏"}` : "");
+        const pw = clamp(label.length * 14.5 * sc, 220 * sc, video.w * 0.72);
+        const ph = 34 * sc;
+        const py = video.y + video.h - 118 * sc;
+        ctx.globalAlpha = alpha * 0.92;
+        this.roundedRect(cx - pw / 2, py, pw, ph, 17 * sc,
+          "rgba(12,22,30,0.82)", conflict ? "#f59e0b" : (g.changeDir === "keep" ? "#22c55e" : "#38bdf8"), 1.6 * sc);
+        this.text(label, cx, py + ph / 2, 14.5 * sc, conflict ? "#fde68a" : "#e2e8f0", 600);
+      }
       ctx.restore();
     }
 
@@ -1583,6 +1731,12 @@
       const skin = this.skin();
       const status = hud.status || "disengaged";
 
+      if (skin.arc) {
+        this.drawArcCockpit(hud, skin, status);
+        this.drawAlert(hud, skin);
+        return;
+      }
+
       if (skin.modern) {
         // A single floating cluster replaces the centred stock widgets. The top
         // pill, telemetry strip and bottom mode pill are the only chrome, and
@@ -1619,10 +1773,7 @@
       if (!hud.toggles.hideVEgoUI) {
         this.drawCurrentSpeed(hud, skin);
       }
-      if (hud.cruiseAvailable && !hud.toggles.hideVEgoUI) {
-        this.drawSetSpeed(hud, skin, status);
-      }
-      this.drawSpeedLimit(hud, skin);
+      this.drawStockSpeedCard(hud, skin, status);
       this.drawScc(hud, skin);
       this.drawRoadName(hud, skin);
       this.drawTurnSignals(hud, skin);
@@ -1631,6 +1782,649 @@
       this.drawTorqueBar(hud, skin, status);
       this.drawRocketFuel(hud, skin);
       this.drawAlert(hud, skin);
+    }
+
+
+    // -- Arc Cockpit skin ("极境·星弧") --------------------------------------
+    arcRoundRect(x, y, w, h, rPx, fill, stroke, lineWidth = 1) {
+      const ctx = this.ctx;
+      const r = Math.max(0, Math.min(rPx, w / 2, h / 2));
+      ctx.beginPath();
+      ctx.moveTo(x + r, y);
+      ctx.arcTo(x + w, y, x + w, y + h, r);
+      ctx.arcTo(x + w, y + h, x, y + h, r);
+      ctx.arcTo(x, y + h, x, y, r);
+      ctx.arcTo(x, y, x + w, y, r);
+      ctx.closePath();
+      if (fill) { ctx.fillStyle = fill; ctx.fill(); }
+      if (stroke) { ctx.lineWidth = lineWidth; ctx.strokeStyle = stroke; ctx.stroke(); }
+    }
+
+    arcText(value, x, y, px, color, weight = 600, align = "left", baseline = "middle", maxWidth = null) {
+      const ctx = this.ctx;
+      ctx.save();
+      ctx.font = `${weight} ${Math.max(9, px).toFixed(1)}px ${this.skin().font}`;
+      ctx.fillStyle = color;
+      ctx.textAlign = align;
+      ctx.textBaseline = baseline;
+      if (maxWidth != null && maxWidth > 0) ctx.fillText(String(value), x, y, maxWidth);
+      else ctx.fillText(String(value), x, y);
+      ctx.restore();
+    }
+
+    drawArcCockpit(hud, skin, status) {
+      const w = this.content.w;
+      const h = this.content.h;
+      const ox = this.content.x;
+      const oy = this.content.y;
+      const s = Math.max(0.55, Math.min(1.25, Math.min(w / 1280, h / 660)));
+      const st = this.state || {};
+      const ctx = this.ctx;
+
+      // 1. Edge vignette (top & bottom atmospheric fade + soft corners)
+      ctx.save();
+      const topG = ctx.createLinearGradient(0, oy, 0, oy + 150 * s);
+      topG.addColorStop(0, "rgba(7, 14, 24, 0.72)");
+      topG.addColorStop(1, "rgba(7, 14, 24, 0.0)");
+      ctx.fillStyle = topG;
+      ctx.fillRect(ox, oy, w, 150 * s);
+
+      const botG = ctx.createLinearGradient(0, oy + h - 255 * s, 0, oy + h);
+      botG.addColorStop(0, "rgba(7, 14, 24, 0.0)");
+      botG.addColorStop(0.58, "rgba(8, 16, 28, 0.76)");
+      botG.addColorStop(1, "rgba(6, 12, 22, 0.94)");
+      ctx.fillStyle = botG;
+      ctx.fillRect(ox, oy + h - 255 * s, w, 255 * s);
+      ctx.restore();
+
+      const barH = 54 * s;
+      const barY = oy + h - barH;
+      const padX = Math.max(20 * s, w * 0.032);
+      const topY = oy + 18 * s;
+
+      // 2. Top-left vehicle & trip badge
+      this.drawArcTopLeft(ox + padX, topY, s, st, hud, skin);
+
+      // 3. Top-right frosted clock + CPU temp + blue ETA card
+      this.drawArcTopRight(ox + w - padX, topY, s, st, skin);
+
+      // 4. Top-center status pill + unified nav bar + fusion status pill
+      this.drawArcTopCenter(ox + w / 2, topY, s, hud, skin, status);
+
+      // 5. Bottom-left huge speed + gear pill + diagonal tick bar
+      this.drawArcSpeedCluster(ox + padX, barY - 12 * s, s, st, hud, skin);
+
+      // 6. Bottom-center signature steering protractor arc
+      this.drawArcSteerDial(ox + w / 2, barY, s, st, skin);
+
+      // 7. Bottom-right lead car silhouette + radar arcs + distance
+      this.drawArcLeadWidget(ox + w - padX, barY - 14 * s, s, st, hud, skin);
+
+      // 8. Full-width translucent bottom telemetry bar
+      this.drawArcBottomBar(ox, barY, w, barH, padX, s, st, hud, skin);
+    }
+
+    drawArcTopLeft(x, y, s, st, hud, skin) {
+      const ctx = this.ctx;
+      const rawName = (st.vehicleName || "").trim();
+      const rawMake = (st.vehicleMake || "").trim();
+      const rawYear = (st.vehicleYear || "").trim();
+      const hasVeh = rawName && rawName.toUpperCase() !== "MOCK";
+      const brandLabel = rawMake
+        ? rawMake.toUpperCase()
+        : (hasVeh ? rawName.split(/[\s_]/)[0].toUpperCase() : "SUNNYPILOT");
+      const yearLabel = rawYear ? (rawYear.includes("-") ? rawYear : `${rawYear}款`) : "OS";
+      const modelTitle = hasVeh ? rawName.replace(/_/g, " ") : "未选择车型";
+      const branch = st.vehicleBranch || "master";
+      const nnModel = st.vehicleModel || (st.version ? `v${st.version}` : "--");
+
+      ctx.save();
+      this.arcText(brandLabel, x, y + 10 * s, 14 * s, "rgba(226, 232, 240, 0.85)", 600, "left", "middle");
+      ctx.save();
+      ctx.font = `600 ${(14 * s).toFixed(1)}px ${skin.font}`;
+      const bw = ctx.measureText(brandLabel).width;
+      ctx.font = `600 ${(10.5 * s).toFixed(1)}px ${skin.font}`;
+      const yw = Math.max(46 * s, ctx.measureText(yearLabel).width + 18 * s);
+      ctx.restore();
+      this.arcRoundRect(x + bw + 8 * s, y, yw, 19 * s, 9.5 * s, "rgba(255,255,255,0.12)", "rgba(255,255,255,0.22)", 1);
+      this.arcText(yearLabel, x + bw + 8 * s + yw / 2, y + 10 * s, 10.5 * s, "rgba(241,245,249,0.88)", 600, "center", "middle");
+
+      this.arcText(modelTitle, x, y + 36 * s, 26 * s, "#f8fafc", 700, "left", "middle", 280 * s);
+      this.arcText(`分支 ${branch}`, x, y + 60 * s, 12.5 * s, "rgba(203, 213, 225, 0.72)", 500, "left", "middle", 260 * s);
+      this.arcText(`模型 ${nnModel}`, x, y + 77 * s, 12.5 * s, "rgba(203, 213, 225, 0.72)", 500, "left", "middle", 260 * s);
+
+      // Recording / Trip timer pill
+      const dur = st.trip && Number.isFinite(st.trip.durationS) && st.trip.durationS >= 0 ? st.trip.durationS : 0;
+      const mm = String(Math.floor(dur / 60)).padStart(2, "0");
+      const ss = String(Math.floor(dur % 60)).padStart(2, "0");
+      const onroad = !!st.onroad;
+      const pillY = y + 92 * s;
+      const pillW = 84 * s;
+      const pillH = 26 * s;
+      this.arcRoundRect(x, pillY, pillW, pillH, 13 * s,
+        onroad ? "rgba(185, 28, 28, 0.80)" : "rgba(15, 23, 42, 0.70)",
+        onroad ? "rgba(248, 113, 113, 0.45)" : "rgba(148, 163, 184, 0.30)", 1);
+      ctx.beginPath();
+      ctx.arc(x + 16 * s, pillY + pillH / 2, 4.5 * s, 0, Math.PI * 2);
+      ctx.fillStyle = onroad ? "#ef4444" : "#64748b";
+      ctx.fill();
+      this.arcText(onroad ? `${mm}:${ss}` : "待机", x + 28 * s, pillY + pillH / 2 + 0.5 * s, 13 * s, "#f8fafc", 600, "left", "middle");
+
+      // Compact RTK/GPS badge next to timer
+      const gps = st.gps || {};
+      const rtkState = gps.rtkUsed ? (gps.rtkState || "RTK") : (gps.ok ? "GPS" : "待定位");
+      const rtkColor = gps.rtkState === "RTK_FIXED" ? "#22c55e" : (gps.rtkState === "RTK_FLOAT" ? "#38bdf8" : (gps.ok ? "#e2e8f0" : "#94a3b8"));
+      this.arcRoundRect(x + pillW + 8 * s, pillY, 68 * s, pillH, 13 * s, "rgba(15, 23, 42, 0.68)", "rgba(255,255,255,0.16)", 1);
+      this.arcText(rtkState === "RTK_FIXED" ? "RTK·F" : (rtkState === "RTK_FLOAT" ? "RTK·L" : rtkState),
+        x + pillW + 42 * s, pillY + pillH / 2 + 0.5 * s, 11 * s, rtkColor, 700, "center", "middle");
+      ctx.restore();
+    }
+
+    drawArcTopRight(rightX, y, s, st, skin) {
+      const ctx = this.ctx;
+      const now = new Date();
+      const hh = String(now.getHours()).padStart(2, "0");
+      const mm = String(now.getMinutes()).padStart(2, "0");
+      const ss = String(now.getSeconds()).padStart(2, "0");
+      const weeks = ["周日", "周一", "周二", "周三", "周四", "周五", "周六"];
+      const dateStr = `${now.getMonth() + 1}月${now.getDate()}日 ${weeks[now.getDay()]}`;
+      const tempC = Number.isFinite(st.cpuTempC) && st.cpuTempC > -50 ? Math.round(st.cpuTempC) : null;
+
+      const nb = this.navBar && this.navBar.valid && performance.now() < this.navBar.expires ? this.navBar : null;
+      const showEta = !!(nb && nb.destDistM > 0);
+      const cardW = 196 * s;
+      const topH = 62 * s;
+      const etaH = showEta ? 46 * s : 0;
+      const x = rightX - cardW;
+
+      ctx.save();
+      this.arcRoundRect(x, y, cardW, topH + etaH, 12 * s, "rgba(15, 28, 46, 0.72)", "rgba(180, 210, 245, 0.24)", 1);
+
+      // Clock
+      const hmStr = `${hh}:${mm}`;
+      this.arcText(hmStr, x + 14 * s, y + 25 * s, 27 * s, "#f8fafc", 400, "left", "middle");
+      ctx.save();
+      ctx.font = `400 ${(27 * s).toFixed(1)}px ${skin.font}`;
+      const hmW = ctx.measureText(hmStr).width;
+      ctx.restore();
+      this.arcText(ss, x + 14 * s + hmW + 5 * s, y + 29 * s, 13 * s, "rgba(226, 232, 240, 0.80)", 500, "left", "middle");
+      this.arcText(dateStr, x + 14 * s, y + 48 * s, 11.5 * s, "rgba(203, 213, 225, 0.78)", 500, "left", "middle");
+
+      // Divider
+      ctx.fillStyle = "rgba(255, 255, 255, 0.16)";
+      ctx.fillRect(x + 122 * s, y + 12 * s, 1, topH - 24 * s);
+
+      // Host CPU temperature
+      const tx = x + 132 * s;
+      ctx.strokeStyle = tempC != null && tempC >= 80 ? "#f87171" : "#34d399";
+      ctx.lineWidth = 1.6 * s;
+      ctx.beginPath();
+      ctx.roundRect ? ctx.roundRect(tx + 2 * s, y + 14 * s, 5 * s, 18 * s, 2.5 * s) : ctx.rect(tx + 2 * s, y + 14 * s, 5 * s, 18 * s);
+      ctx.stroke();
+      ctx.beginPath();
+      ctx.arc(tx + 4.5 * s, y + 32 * s, 4 * s, 0, Math.PI * 2);
+      ctx.fillStyle = tempC != null && tempC >= 80 ? "#f87171" : "#34d399";
+      ctx.fill();
+      this.arcText(tempC != null ? `${tempC}°` : "--", tx + 14 * s, y + 22 * s, 17 * s, "#f8fafc", 600, "left", "middle");
+      this.arcText("主机", tx + 14 * s, y + 39 * s, 11 * s, "rgba(203, 213, 225, 0.78)", 500, "left", "middle");
+
+      // ETA blue bottom strip (only with real active route distance)
+      if (showEta) {
+        const ey = y + topH;
+        const grad = ctx.createLinearGradient(x, ey, x + cardW, ey + etaH);
+        grad.addColorStop(0, "rgba(37, 99, 235, 0.90)");
+        grad.addColorStop(1, "rgba(59, 130, 246, 0.88)");
+        ctx.save();
+        ctx.beginPath();
+        ctx.moveTo(x, ey);
+        ctx.lineTo(x + cardW, ey);
+        ctx.lineTo(x + cardW, ey + etaH - 12 * s);
+        ctx.arcTo(x + cardW, ey + etaH, x + cardW - 12 * s, ey + etaH, 12 * s);
+        ctx.lineTo(x + 12 * s, ey + etaH);
+        ctx.arcTo(x, ey + etaH, x, ey + etaH - 12 * s, 12 * s);
+        ctx.closePath();
+        ctx.fillStyle = grad;
+        ctx.fill();
+        ctx.restore();
+
+        const avgMs = Math.max(8.33, (Number(st.vEgo) || 0) > 3 ? Number(st.vEgo) : 10.0);
+        const remMin = Math.max(1, Math.round(nb.destDistM / avgMs / 60));
+        const etaDate = new Date(now.getTime() + remMin * 60000);
+        const etaStr = `${String(etaDate.getHours()).padStart(2, "0")}:${String(etaDate.getMinutes()).padStart(2, "0")}`;
+        const kmStr = nb.destDistM >= 1000 ? `${(nb.destDistM / 1000).toFixed(1)}公里` : `${Math.round(nb.destDistM)}米`;
+
+        // Flag icon
+        ctx.fillStyle = "#ffffff";
+        ctx.fillRect(x + 16 * s, ey + 13 * s, 2 * s, 20 * s);
+        ctx.beginPath();
+        ctx.moveTo(x + 18 * s, ey + 13 * s);
+        ctx.lineTo(x + 29 * s, ey + 18 * s);
+        ctx.lineTo(x + 18 * s, ey + 23 * s);
+        ctx.closePath();
+        ctx.fill();
+
+        this.arcText(etaStr, x + 38 * s, ey + 16 * s, 19 * s, "#ffffff", 600, "left", "middle");
+        ctx.save();
+        ctx.font = `600 ${(19 * s).toFixed(1)}px ${skin.font}`;
+        const etaW = ctx.measureText(etaStr).width;
+        ctx.restore();
+        this.arcText("到达", x + 38 * s + etaW + 6 * s, ey + 17 * s, 12 * s, "rgba(239, 246, 255, 0.90)", 500, "left", "middle");
+        this.arcText(`${remMin}分钟 · ${kmStr}`, x + 38 * s, ey + 34 * s, 11.5 * s, "rgba(219, 234, 254, 0.92)", 500, "left", "middle");
+      }
+      ctx.restore();
+    }
+
+    drawArcTopCenter(cx, y, s, hud, skin, status) {
+      const ctx = this.ctx;
+      const ts = hud.turnSignals || {};
+      let modeText = "智驾待命";
+      if (status === "engaged") modeText = "智驾巡航中";
+      else if (status === "lat_only") modeText = "车道居中";
+      else if (status === "long_only") modeText = "纵向跟车";
+      else if (status === "override") modeText = "人工接管";
+      if (ts.leftBlinker) modeText = "左转待确认";
+      else if (ts.rightBlinker) modeText = "右转待确认";
+
+      const pillW = 198 * s;
+      const pillH = 38 * s;
+      const dotCol = statusColor(skin, status);
+
+      // Fading side wings
+      ctx.save();
+      const lg = ctx.createLinearGradient(cx - pillW / 2 - 70 * s, 0, cx - pillW / 2 - 8 * s, 0);
+      lg.addColorStop(0, "rgba(255,255,255,0.0)");
+      lg.addColorStop(1, "rgba(255,255,255,0.34)");
+      ctx.fillStyle = lg;
+      ctx.fillRect(cx - pillW / 2 - 70 * s, y + pillH / 2 - 0.75, 62 * s, 1.5);
+      const rg = ctx.createLinearGradient(cx + pillW / 2 + 8 * s, 0, cx + pillW / 2 + 70 * s, 0);
+      rg.addColorStop(0, "rgba(255,255,255,0.34)");
+      rg.addColorStop(1, "rgba(255,255,255,0.0)");
+      ctx.fillStyle = rg;
+      ctx.fillRect(cx + pillW / 2 + 8 * s, y + pillH / 2 - 0.75, 62 * s, 1.5);
+
+      this.arcRoundRect(cx - pillW / 2, y, pillW, pillH, pillH / 2, "rgba(12, 22, 34, 0.80)", "rgba(200, 225, 255, 0.28)", 1.2);
+      // Small lane-car glyph
+      const gx = cx - pillW / 2 + 28 * s;
+      const gy = y + pillH / 2;
+      ctx.strokeStyle = dotCol;
+      ctx.lineWidth = 1.6 * s;
+      ctx.beginPath();
+      ctx.moveTo(gx - 12 * s, gy + 8 * s);
+      ctx.lineTo(gx - 7 * s, gy - 8 * s);
+      ctx.moveTo(gx + 12 * s, gy + 8 * s);
+      ctx.lineTo(gx + 7 * s, gy - 8 * s);
+      ctx.stroke();
+      this.arcRoundRect(gx - 5 * s, gy - 5 * s, 10 * s, 11 * s, 2.5 * s, dotCol, null, 0);
+      this.arcText(modeText, cx + 10 * s, gy + 0.5 * s, 16.5 * s, "#f8fafc", 600, "center", "middle");
+      ctx.restore();
+
+      // Unified horizontal navigation bar
+      const nb = this.navBar && this.navBar.valid && performance.now() < this.navBar.expires ? this.navBar : null;
+      const lm = this.laneMatch && this.laneMatch.matched ? this.laneMatch : null;
+      let nextY = y + pillH + 10 * s;
+
+      if (nb) {
+        const lanes = (Array.isArray(nb.lanes) && nb.lanes.length) ? nb.lanes.slice(0, 6) : [];
+        const laneW = lanes.length ? lanes.length * 36 * s + 16 * s : 0;
+        const barW = 246 * s + 82 * s + laneW;
+        const barH = 66 * s;
+        const bx = cx - barW / 2;
+        this.arcRoundRect(bx, nextY, barW, barH, 12 * s, "rgba(10, 23, 39, 0.86)", "rgba(180, 215, 255, 0.30)", 1.3);
+
+        // Turn symbol
+        this.arcText(nb.symbol || "↑", bx + 34 * s, nextY + barH / 2 - 2 * s, 38 * s, "#38bdf8", 800, "center", "middle");
+        // Distance & unit
+        const distVal = nb.distM >= 1000 ? (nb.distM / 1000).toFixed(1) : String(Math.round(nb.distM));
+        const distUnit = nb.distM >= 1000 ? "公里" : "米";
+        this.arcText(distVal, bx + 68 * s, nextY + 23 * s, 27 * s, "#f8fafc", 600, "left", "middle");
+        ctx.save();
+        ctx.font = `600 ${(27 * s).toFixed(1)}px ${skin.font}`;
+        const dvW = ctx.measureText(distVal).width;
+        ctx.restore();
+        this.arcText(distUnit, bx + 68 * s + dvW + 5 * s, nextY + 27 * s, 12.5 * s, "rgba(226,232,240,0.85)", 500, "left", "middle");
+        const road = nb.roadName || nb.actionText || hud.roadName || "";
+        this.arcText(road, bx + 68 * s, nextY + 46 * s, 13 * s, "rgba(203, 213, 225, 0.86)", 500, "left", "middle", 145 * s);
+
+        // Divider 1
+        let curX = bx + 220 * s;
+        ctx.fillStyle = "rgba(255,255,255,0.18)";
+        ctx.fillRect(curX, nextY + 12 * s, 1, barH - 24 * s);
+
+        // Traffic light / countdown circle
+        const tlX = curX + 41 * s;
+        const tlY = nextY + barH / 2 - 2 * s;
+        const tlSt = nb.tlStatus || 0;
+        const tlCol = tlSt === 1 ? "#ef4444" : (tlSt === 2 ? "#22c55e" : (tlSt === 3 ? "#f59e0b" : "rgba(148,163,184,0.35)"));
+        ctx.beginPath();
+        ctx.arc(tlX, tlY, 17 * s, 0, Math.PI * 2);
+        ctx.fillStyle = tlCol;
+        ctx.fill();
+        if (tlSt > 0 && nb.tlCountdown > 0) {
+          this.arcText(String(Math.round(nb.tlCountdown)), tlX, tlY + 0.5 * s, 15 * s, "#ffffff", 700, "center", "middle");
+        } else {
+          this.arcText(tlSt === 1 ? "红" : (tlSt === 2 ? "绿" : (tlSt === 3 ? "黄" : "—")),
+            tlX, tlY + 0.5 * s, 13 * s, "#ffffff", 700, "center", "middle");
+        }
+        curX += 82 * s;
+
+        // Lanes
+        if (lanes.length) {
+          ctx.fillStyle = "rgba(255,255,255,0.18)";
+          ctx.fillRect(curX, nextY + 12 * s, 1, barH - 24 * s);
+          const hi = new Set((nb.highlightLane || []).map(Number));
+          const mapAct = { 0: "↑", 1: "↰", 2: "↱", 3: "↖", 4: "↗", 5: "↶", 6: "↑" };
+          lanes.forEach((act, idx) => {
+            const lx = curX + 8 * s + idx * 36 * s;
+            const isHi = hi.has(idx);
+            if (isHi) {
+              this.arcRoundRect(lx + 2 * s, nextY + 8 * s, 32 * s, barH - 22 * s, 7 * s, "#2563eb", "rgba(147,197,253,0.7)", 1.2);
+            }
+            const sym = typeof act === "string" ? act : (mapAct[act] || "↑");
+            this.arcText(sym, lx + 18 * s, nextY + barH / 2 - 3 * s, 21 * s, isHi ? "#ffffff" : "rgba(203,213,225,0.52)", 700, "center", "middle");
+          });
+        }
+
+        // Bottom green progress bar
+        const prog = Number.isFinite(nb.progress) ? clamp(nb.progress, 0.04, 1) : 0.08;
+        const pbx = bx + 12 * s;
+        const pbw = barW - 24 * s;
+        const pby = nextY + barH - 6 * s;
+        this.arcRoundRect(pbx, pby, pbw, 3 * s, 1.5 * s, "rgba(255,255,255,0.18)", null, 0);
+        this.arcRoundRect(pbx, pby, pbw * prog, 3 * s, 1.5 * s, "#22c55e", null, 0);
+        ctx.beginPath();
+        ctx.arc(pbx + pbw * prog, pby + 1.5 * s, 4 * s, 0, Math.PI * 2);
+        ctx.fillStyle = "#38bdf8";
+        ctx.fill();
+        ctx.strokeStyle = "#ffffff";
+        ctx.lineWidth = 1;
+        ctx.stroke();
+
+        nextY += barH + 8 * s;
+      }
+
+      // Fusion status pill below nav bar (real laneMatch state)
+      let fText = "融合待命（原车未请求转向）";
+      let fColor = "rgba(241, 245, 249, 0.88)";
+      let fBorder = "rgba(255, 255, 255, 0.16)";
+      if (lm) {
+        if (lm.solidLineAlert) {
+          fText = "⚠ 压实线告警 · 请保持车道";
+          fColor = "#fecaca";
+          fBorder = "rgba(248, 113, 113, 0.55)";
+        } else if (lm.guidance && lm.guidance.actionHint) {
+          fText = `${lm.laneLabel || "已匹配"} · ${lm.guidance.actionHint}`;
+          fColor = lm.guidance.changeDir === "keep" ? "#86efac" : "#7dd3fc";
+          fBorder = "rgba(56, 189, 248, 0.42)";
+        } else {
+          fText = `车道融合 · ${lm.laneLabel || "已锁定"}`;
+          fColor = "#86efac";
+          fBorder = "rgba(52, 211, 153, 0.40)";
+        }
+      } else if (hud.roadName) {
+        fText = `当前道路 · ${hud.roadName}`;
+      }
+      ctx.save();
+      ctx.font = `500 ${(12.5 * s).toFixed(1)}px ${skin.font}`;
+      const fw = Math.min(this.content.w * 0.55, ctx.measureText(fText).width + 28 * s);
+      ctx.restore();
+      const fh = 26 * s;
+      this.arcRoundRect(cx - fw / 2, nextY, fw, fh, 13 * s, "rgba(10, 18, 28, 0.78)", fBorder, 1);
+      this.arcText(fText, cx, nextY + fh / 2 + 0.5 * s, 12.5 * s, fColor, 500, "center", "middle", fw - 16 * s);
+    }
+
+    drawArcSpeedCluster(x, bottomY, s, st, hud, skin) {
+      const ctx = this.ctx;
+      const spd = Math.max(0, Math.round(num(hud.speed, 0)));
+      const unit = hud.isMetric ? "公里/小时" : "英里/小时";
+      const gearRaw = String(st.gearShifter || "").toLowerCase();
+      let gearLabel = "前进";
+      if (gearRaw === "park") gearLabel = "驻车";
+      else if (gearRaw === "reverse" || hud.reverse) gearLabel = "倒车";
+      else if (gearRaw === "neutral") gearLabel = "空挡";
+      else if (gearRaw === "drive" || gearRaw === "sport" || gearRaw === "low") gearLabel = "前进";
+      else if (spd === 0 && !st.onroad) gearLabel = "待机";
+
+      const numStr = String(spd);
+      this.arcText(numStr, x, bottomY - 56 * s, 82 * s, "#ffffff", 300, "left", "middle");
+      ctx.save();
+      ctx.font = `300 ${(82 * s).toFixed(1)}px ${skin.font}`;
+      const numW = ctx.measureText(numStr).width;
+      ctx.restore();
+      const nx = x + numW + 12 * s;
+
+      this.arcRoundRect(nx, bottomY - 76 * s, 54 * s, 26 * s, 6 * s, "rgba(255,255,255,0.08)", "rgba(255,255,255,0.34)", 1.1);
+      this.arcText(gearLabel, nx + 27 * s, bottomY - 63 * s, 13.5 * s, "#f8fafc", 600, "center", "middle");
+      this.arcText(unit, nx, bottomY - 36 * s, 12.5 * s, "rgba(203, 213, 225, 0.78)", 500, "left", "middle");
+
+      // Slanted diagonal tick bar (speed ratio)
+      const ticks = 32;
+      const maxSpd = hud.isMetric ? 140 : 90;
+      const lit = Math.round(clamp(spd / maxSpd, 0, 1) * ticks);
+      const barY = bottomY - 14 * s;
+      ctx.save();
+      for (let i = 0; i < ticks; i += 1) {
+        const tx = x + i * 7.2 * s;
+        ctx.beginPath();
+        ctx.moveTo(tx, barY + 10 * s);
+        ctx.lineTo(tx + 3.8 * s, barY);
+        ctx.lineWidth = 2.6 * s;
+        ctx.strokeStyle = i < lit ? "#60a5fa" : "rgba(148, 163, 184, 0.30)";
+        ctx.stroke();
+      }
+      ctx.restore();
+    }
+
+    drawArcSteerDial(cx, barY, s, st, skin) {
+      const ctx = this.ctx;
+      const deg = Number.isFinite(st.steeringAngleDeg) ? Number(st.steeringAngleDeg) : 0;
+      const desRaw = st.steeringAngleDesiredDeg;
+      const hasDes = Number.isFinite(desRaw);
+      const desDeg = hasDes ? Number(desRaw) : 0;
+
+      const R = 178 * s;
+      const cy = barY + 88 * s; // circle center below bottom bar so an elegant arc rises above
+      const maxShowDeg = 60;
+      const halfSpan = 1.05; // radians (~60 deg on the protractor visually)
+
+      // Dark translucent dome
+      ctx.save();
+      ctx.beginPath();
+      ctx.arc(cx, cy, R + 32 * s, Math.PI * 1.15, Math.PI * 1.85);
+      ctx.lineTo(cx + (R + 32 * s) * Math.cos(Math.PI * 1.85), barY);
+      ctx.lineTo(cx + (R + 32 * s) * Math.cos(Math.PI * 1.15), barY);
+      ctx.closePath();
+      const domeG = ctx.createRadialGradient(cx, barY - 20 * s, 10 * s, cx, barY + 30 * s, R + 38 * s);
+      domeG.addColorStop(0, "rgba(25, 42, 62, 0.80)");
+      domeG.addColorStop(1, "rgba(9, 17, 29, 0.90)");
+      ctx.fillStyle = domeG;
+      ctx.fill();
+
+      // Subtle rim
+      ctx.beginPath();
+      ctx.arc(cx, cy, R + 32 * s, Math.PI * 1.18, Math.PI * 1.82);
+      ctx.strokeStyle = "rgba(186, 214, 246, 0.16)";
+      ctx.lineWidth = 1.2;
+      ctx.stroke();
+
+      const mapA = (d) => -Math.PI / 2 + clamp(d / maxShowDeg, -1, 1) * halfSpan;
+
+      // Radial tick marks
+      for (let d = -55; d <= 55; d += 2.5) {
+        const a = mapA(d);
+        const major = (d === 0 || Math.abs(d) === 5 || Math.abs(d) === 15 || Math.abs(d) === 45);
+        const mid = (Math.abs(d) % 10 === 0);
+        const rIn = R - (major ? 14 : (mid ? 10 : 6)) * s;
+        const rOut = R;
+        ctx.beginPath();
+        ctx.moveTo(cx + Math.cos(a) * rIn, cy + Math.sin(a) * rIn);
+        ctx.lineTo(cx + Math.cos(a) * rOut, cy + Math.sin(a) * rOut);
+        ctx.strokeStyle = major ? "rgba(241, 245, 249, 0.90)" : "rgba(203, 213, 225, 0.42)";
+        ctx.lineWidth = (major ? 2.0 : 1.0) * s;
+        ctx.stroke();
+      }
+
+      // Labels along arc
+      for (const lv of [-45, -15, -5, 5, 15, 45]) {
+        const a = mapA(lv);
+        const rl = R + 16 * s;
+        this.arcText(`${Math.abs(lv)}°`, cx + Math.cos(a) * rl, cy + Math.sin(a) * rl, 11 * s,
+          "rgba(203, 213, 225, 0.72)", 500, "center", "middle");
+      }
+      this.arcText("左", cx - 216 * s, barY - 12 * s, 13 * s, "rgba(226, 232, 240, 0.78)", 500, "center", "middle");
+      this.arcText("右", cx + 216 * s, barY - 12 * s, 13 * s, "rgba(226, 232, 240, 0.78)", 500, "center", "middle");
+
+      // Center zero marker
+      const a0 = -Math.PI / 2;
+      ctx.beginPath();
+      ctx.moveTo(cx, cy + Math.sin(a0) * (R - 22 * s));
+      ctx.lineTo(cx, cy + Math.sin(a0) * (R + 6 * s));
+      ctx.strokeStyle = "#ffffff";
+      ctx.lineWidth = 2.4 * s;
+      ctx.stroke();
+
+      // Actual steering angle blue arc + glowing arrow bar
+      const aCur = mapA(-deg); // left is negative visually, positive steerAngleDeg is left in openpilot
+      if (Math.abs(deg) > 0.2) {
+        ctx.beginPath();
+        ctx.arc(cx, cy, R - 10 * s, Math.min(a0, aCur), Math.max(a0, aCur));
+        ctx.strokeStyle = "#7dd3fc";
+        ctx.lineWidth = 8 * s;
+        ctx.lineCap = "round";
+        ctx.shadowColor = "#38bdf8";
+        ctx.shadowBlur = 12 * s;
+        ctx.stroke();
+        ctx.shadowBlur = 0;
+      }
+
+      // Target steering angle gold hollow diamond
+      if (hasDes) {
+        const aDes = mapA(-desDeg);
+        const dx = cx + Math.cos(aDes) * (R - 18 * s);
+        const dy = cy + Math.sin(aDes) * (R - 18 * s);
+        ctx.save();
+        ctx.translate(dx, dy);
+        ctx.rotate(Math.PI / 4);
+        ctx.fillStyle = "rgba(15, 23, 42, 0.90)";
+        ctx.strokeStyle = "#fde68a";
+        ctx.lineWidth = 2.2 * s;
+        ctx.fillRect(-5.5 * s, -5.5 * s, 11 * s, 11 * s);
+        ctx.strokeRect(-5.5 * s, -5.5 * s, 11 * s, 11 * s);
+        ctx.restore();
+      }
+      ctx.restore();
+    }
+
+    drawArcLeadWidget(rightX, bottomY, s, st, hud, skin) {
+      const ctx = this.ctx;
+      const lead = st.lead;
+      const hasLead = !!(lead && Number.isFinite(lead.dRel) && lead.dRel > 0);
+      const distText = hasLead
+        ? (hud.isMetric ? `${lead.dRel.toFixed(1)} m` : `${(lead.dRel * 3.28084).toFixed(0)} ft`)
+        : "暂无数据";
+
+      const tx = rightX - 118 * s;
+      this.arcText("前车距离", tx, bottomY - 58 * s, 13 * s, "rgba(203, 213, 225, 0.80)", 500, "left", "middle");
+      this.arcText(distText, tx, bottomY - 29 * s, 23 * s, hasLead ? "#f8fafc" : "rgba(226, 232, 240, 0.72)", 600, "left", "middle");
+
+      // Sleek rear-view car icon + subtle green radar waves
+      const carCx = tx - 56 * s;
+      const carCy = bottomY - 36 * s;
+      ctx.save();
+      for (let i = 0; i < 3; i += 1) {
+        ctx.beginPath();
+        ctx.ellipse(carCx, carCy + 21 * s + i * 5.5 * s, (18 + i * 10) * s, (3.2 + i * 1.1) * s, 0, Math.PI * 0.12, Math.PI * 0.88);
+        ctx.strokeStyle = hasLead ? `rgba(52, 211, 153, ${0.72 - i * 0.2})` : `rgba(148, 163, 184, ${0.32 - i * 0.08})`;
+        ctx.lineWidth = 1.6 * s;
+        ctx.stroke();
+      }
+      // Roof
+      this.arcRoundRect(carCx - 22 * s, carCy - 18 * s, 44 * s, 20 * s, 8 * s, "#1e293b", "rgba(186,214,246,0.55)", 1.3);
+      // Body
+      this.arcRoundRect(carCx - 30 * s, carCy - 4 * s, 60 * s, 20 * s, 6 * s, "#0f172a", "rgba(226,232,240,0.68)", 1.3);
+      // Light bar
+      this.arcRoundRect(carCx - 26 * s, carCy + 1 * s, 52 * s, 3.5 * s, 1.5 * s,
+        hasLead ? "rgba(251, 146, 60, 0.90)" : "rgba(148, 163, 184, 0.65)", null, 0);
+      // License strip
+      this.arcRoundRect(carCx - 9 * s, carCy + 9 * s, 18 * s, 3.2 * s, 1.5 * s, "rgba(226,232,240,0.75)", null, 0);
+      ctx.restore();
+    }
+
+    drawArcBottomBar(ox, y, w, h, padX, s, st, hud, skin) {
+      const ctx = this.ctx;
+      ctx.save();
+      ctx.fillStyle = "rgba(8, 16, 28, 0.88)";
+      ctx.fillRect(ox, y, w, h);
+      ctx.fillStyle = "rgba(186, 214, 246, 0.14)";
+      ctx.fillRect(ox, y, w, 1);
+
+      const midY = y + h / 2 + 1 * s;
+      const setSpd = hud.cruiseSet && hud.setSpeed > 0 ? Math.round(hud.setSpeed) : null;
+      const gapIdx = Number.isFinite(st.followGap) ? clamp(Math.round(st.followGap), 0, 3) : null;
+      const gapLv = gapIdx != null ? gapIdx + 1 : null;
+      const actDeg = Number.isFinite(st.steeringAngleDeg) ? Number(st.steeringAngleDeg) : 0;
+      const hasDes = Number.isFinite(st.steeringAngleDesiredDeg);
+      const desDeg = hasDes ? Number(st.steeringAngleDesiredDeg) : 0;
+      const accel = Number.isFinite(st.aEgo) ? Number(st.aEgo) : (Number.isFinite(hud.accel) ? Number(hud.accel) : 0);
+
+      // Left: Cruise set speed
+      let lx = ox + padX;
+      ctx.beginPath();
+      ctx.arc(lx + 11 * s, midY, 10 * s, Math.PI * 0.82, Math.PI * 2.18);
+      ctx.strokeStyle = "#86efac";
+      ctx.lineWidth = 2 * s;
+      ctx.stroke();
+      ctx.beginPath();
+      ctx.moveTo(lx + 11 * s, midY);
+      ctx.lineTo(lx + 17 * s, midY - 6 * s);
+      ctx.stroke();
+      this.arcText("设定", lx + 28 * s, midY + 1 * s, 14 * s, "rgba(203, 213, 225, 0.82)", 500, "left", "middle");
+      this.arcText(setSpd != null ? String(setSpd) : "--", lx + 64 * s, midY, 24 * s, "#f8fafc", 400, "left", "middle");
+
+      // Follow distance bars
+      const gx = lx + 128 * s;
+      this.arcText("车距", gx, midY + 1 * s, 14 * s, "rgba(203, 213, 225, 0.82)", 500, "left", "middle");
+      const bColors = ["#34d399", "#38bdf8", "#60a5fa", "#818cf8"];
+      for (let i = 0; i < 4; i += 1) {
+        const bh = (8 + i * 3.8) * s;
+        this.arcRoundRect(gx + 36 * s + i * 10 * s, midY + 9 * s - bh, 6 * s, bh, 2 * s,
+          (gapLv != null && i < gapLv) ? bColors[i] : "rgba(148,163,184,0.28)", null, 0);
+      }
+      this.arcText(gapLv != null ? String(gapLv) : "--", gx + 84 * s, midY, 20 * s, "#f8fafc", 400, "left", "middle");
+
+      // Vertical dividers framing center steer readouts
+      ctx.fillStyle = "rgba(255,255,255,0.16)";
+      ctx.fillRect(ox + w * 0.30, y + 12 * s, 1, h - 24 * s);
+      ctx.fillRect(ox + w * 0.50, y + 12 * s, 1, h - 24 * s);
+      ctx.fillRect(ox + w * 0.70, y + 12 * s, 1, h - 24 * s);
+
+      // Center-left: Actual steer angle
+      const alx = ox + w * 0.40;
+      const actDir = Math.abs(actDeg) < 0.05 ? "" : (actDeg > 0 ? "左 " : "右 ");
+      this.arcRoundRect(alx - 74 * s, midY - 6 * s, 4 * s, 12 * s, 2 * s, "#38bdf8", null, 0);
+      this.arcText("实角", alx - 62 * s, midY + 1 * s, 13.5 * s, "rgba(203, 213, 225, 0.80)", 500, "left", "middle");
+      this.arcText(`${actDir}${Math.abs(actDeg).toFixed(1)}°`, alx + 68 * s, midY, 19 * s, "#f8fafc", 400, "right", "middle");
+
+      // Center-right: Target steer angle
+      const arx = ox + w * 0.60;
+      const desDir = !hasDes ? "" : (Math.abs(desDeg) < 0.05 ? "" : (desDeg > 0 ? "左 " : "右 "));
+      ctx.save();
+      ctx.translate(arx - 72 * s, midY);
+      ctx.rotate(Math.PI / 4);
+      ctx.strokeStyle = "#fde68a";
+      ctx.lineWidth = 1.6 * s;
+      ctx.strokeRect(-4 * s, -4 * s, 8 * s, 8 * s);
+      ctx.restore();
+      this.arcText("目标", arx - 60 * s, midY + 1 * s, 13.5 * s, "rgba(203, 213, 225, 0.80)", 500, "left", "middle");
+      this.arcText(hasDes ? `${desDir}${Math.abs(desDeg).toFixed(1)}°` : "--", arx + 68 * s, midY, 19 * s, "#f8fafc", 400, "right", "middle");
+
+      // Right: Acceleration
+      const rx = ox + w - padX;
+      const sign = accel >= 0 ? "+" : "";
+      this.arcText("米/秒²", rx, midY + 2 * s, 13 * s, "rgba(203, 213, 225, 0.78)", 500, "right", "middle");
+      this.arcText(`${sign}${accel.toFixed(2)}`, rx - 62 * s, midY, 22 * s,
+        accel >= 0.05 ? "#f8fafc" : (accel <= -0.05 ? "#fde68a" : "#e2e8f0"), 400, "right", "middle");
+      this.arcText("加速度", rx - 148 * s, midY + 1 * s, 14 * s, "rgba(203, 213, 225, 0.80)", 500, "right", "middle");
+      ctx.restore();
     }
 
     drawHeader(skin) {
@@ -2240,12 +3034,12 @@
 
       const unit = tr(hud.isMetric ? "km/h" : "mph");
       const unitSize = glass ? 38 : 40;
-      const capsuleW = (glass ? 132 : 148) * this.k;
-      const capsuleH = glass ? 92 * this.k : 88 * this.k;
+      const capsuleW = (glass ? 124 : 136) * this.k;
+      const capsuleH = glass ? 84 * this.k : 72 * this.k;
       let capX = glass ? cardX + cardW - pad - capsuleW : left + speedWidth + 26 * this.k;
-      const capY = glass ? cardY + 54 * this.k : top + 8 * this.k;
-      const unitX = glass ? left + speedWidth + 14 * this.k : capX + 6 * this.k;
-      const unitY = glass ? top + 118 * this.k : top + 134 * this.k;
+      const capY = glass ? cardY + 46 * this.k : top + 6 * this.k;
+      const unitX = glass ? left + speedWidth + 12 * this.k : capX + 8 * this.k;
+      const unitY = glass ? top + 116 * this.k : top + 138 * this.k;
       if (glass) {
         // The unit and the set-speed capsule share one row; measure the capsule
         // first and fit the unit into the space that is actually left, so a long
@@ -2260,10 +3054,10 @@
       }
       this.drawModernSetSpeed(capX, capY, capsuleW, capsuleH, hud, skin);
 
-      const rowY = glass ? cardY + 232 * this.k : top + 242 * this.k;
+      const rowY = glass ? cardY + 216 * this.k : top + 232 * this.k;
       if (glass) {
         ctx.fillStyle = skin.divider;
-        ctx.fillRect(cardX + pad, cardY + 194 * this.k, cardW - 2 * pad, 1.5 * this.k);
+        ctx.fillRect(cardX + pad, cardY + 172 * this.k, cardW - 2 * pad, 1.5 * this.k);
       }
 
       const signSize = glass ? 78 * this.k : 90 * this.k;
@@ -2665,9 +3459,151 @@
 
     drawCurrentSpeed(hud, skin) {
       const cx = this.cx();
-      this.text(Math.round(hud.speed), cx, this.y(180), 176, skin.white, 700);
+      // Scaled to fit cleanly above the turn capsule whose bottom aligns flush
+      // with the bottom edge of the left MAX/limit card (y = 46 + 220 = 266).
+      this.text(Math.round(hud.speed), cx, this.y(96), 104, skin.white, 500);
       const unit = tr(hud.isMetric ? "km/h" : "mph");
-      this.text(unit, cx, this.y(290), 66, "rgba(255,255,255,0.78)", 500);
+      this.text(unit, cx, this.y(158), 26, "rgba(255,255,255,0.68)", 500);
+    }
+
+    // Unified vertical top-left card: MAX set speed (top) + Speed Limit sign (bottom)
+    drawStockSpeedCard(hud, skin, status) {
+      const showSet = hud.cruiseAvailable && !hud.toggles.hideVEgoUI;
+      const limit = hud.speedLimit;
+      const showLimit = Boolean(limit && limit.mode);
+      if (!showSet && !showLimit) return;
+
+      const ctx = this.ctx;
+      const metric = hud.isMetric;
+      const conv = metric ? 1 : KM_TO_MILE;
+      const x = this.x(28);
+      const y = this.y(40);
+      const w = 166 * this.k;
+      const setH = showSet ? 92 * this.k : 0;
+      const limH = showLimit ? 110 * this.k : 0;
+      const h = setH + limH;
+      const radius = 24 * this.k;
+      const lblX = x + 26 * this.k;
+      const valX = x + 104 * this.k;
+
+      ctx.save();
+      ctx.beginPath();
+      if (ctx.roundRect) ctx.roundRect(x, y, w, h, radius);
+      else ctx.rect(x, y, w, h);
+      ctx.fillStyle = "rgba(10, 15, 22, 0.72)";
+      ctx.fill();
+      ctx.lineWidth = Math.max(1.2, 2.0 * this.k);
+      ctx.strokeStyle = "rgba(255, 255, 255, 0.16)";
+      ctx.stroke();
+
+      // Top row: compact vertical left label "最/大" + large set speed on right
+      if (showSet) {
+        let maxColor = "rgba(255,255,255,0.52)";
+        let speedColor = "rgba(255,255,255,0.46)";
+        if (hud.cruiseSet) {
+          speedColor = skin.white;
+          if (hud.setSpeedAssist.active) {
+            speedColor = hud.setSpeedAssist.override ? "#919b95" : "#4ade80";
+            maxColor = hud.setSpeedAssist.override ? "#919b95" : "#86efac";
+          } else {
+            maxColor = statusColor(skin, status);
+          }
+        }
+        const sy = y + setH / 2;
+        const maxWord = tr("MAX");
+        if (maxWord.length === 2) {
+          this.text(maxWord[0], lblX, sy - 12 * this.k, 18, maxColor, 600);
+          this.text(maxWord[1], lblX, sy + 12 * this.k, 18, maxColor, 600);
+        } else {
+          this.text(maxWord, lblX, sy, 18, maxColor, 600);
+        }
+        const val = hud.cruiseSet ? String(Math.round(hud.setSpeed)) : "–";
+        this.text(val, valX, sy + 1.5 * this.k, val.length >= 3 ? 39 : 48, speedColor, 700);
+      }
+
+      // Subtle horizontal divider between MAX and Speed Limit rows
+      if (showSet && showLimit) {
+        ctx.fillStyle = "rgba(255, 255, 255, 0.13)";
+        ctx.fillRect(x + 18 * this.k, y + setH - 0.75, w - 36 * this.k, 1.5);
+      }
+
+      // Bottom row: compact vertical left label "限/速" + larger limit ring on right
+      if (showLimit) {
+        const hasLimit = Boolean(limit.valid || limit.lastValid);
+        const lastValue = Math.round(num(limit.last) * conv);
+        const finalLast = num(limit.finalLast) * conv;
+        const overspeed = hasLimit && Math.round(finalLast) < Math.round(hud.speed);
+        const val = hasLimit ? String(lastValue) : "--";
+        const lcy = y + setH + limH / 2;
+        const limWord = tr("限速");
+        const limLblColor = hasLimit ? "rgba(255,255,255,0.68)" : "rgba(255,255,255,0.46)";
+        if (limWord.length === 2) {
+          this.text(limWord[0], lblX, lcy - 12 * this.k, 18, limLblColor, 600);
+          this.text(limWord[1], lblX, lcy + 12 * this.k, 18, limLblColor, 600);
+        } else {
+          this.text(limWord, lblX, lcy, 17, limLblColor, 600);
+        }
+        const offset = Math.round(num(limit.offset) * conv);
+        const sub = (hasLimit && offset !== 0) ? `${offset > 0 ? "+" : "-"}${Math.abs(offset)}` : "";
+
+        if (hasLimit) {
+          const textColor = (limit.mode >= 1 && overspeed) ? "#dc2626" : (!limit.valid ? "#6b7280" : "#111111");
+          if (metric) {
+            // Crisp 6.5px red ring fitted inside slimmer card
+            const rOuter = 44 * this.k;
+            const rInner = 37.5 * this.k;
+            ctx.beginPath();
+            ctx.arc(valX, lcy, rOuter, 0, Math.PI * 2);
+            ctx.fillStyle = "#e52521";
+            ctx.fill();
+            ctx.beginPath();
+            ctx.arc(valX, lcy, rInner, 0, Math.PI * 2);
+            ctx.fillStyle = "#f8fafc";
+            ctx.fill();
+            this.text(val, valX, lcy + 1.5 * this.k, val.length >= 3 ? 33 : 42, textColor, 700);
+            if (sub) {
+              const pw = (sub.length >= 3 ? 38 : 32) * this.k;
+              const ph = 22 * this.k;
+              const px = valX + 35 * this.k - pw / 2;
+              const py = lcy - 35 * this.k - ph / 2;
+              ctx.beginPath();
+              if (ctx.roundRect) ctx.roundRect(px, py, pw, ph, ph / 2);
+              else ctx.rect(px, py, pw, ph);
+              ctx.fillStyle = "#111827";
+              ctx.fill();
+              ctx.lineWidth = Math.max(1.2, 1.6 * this.k);
+              ctx.strokeStyle = "rgba(255,255,255,0.65)";
+              ctx.stroke();
+              this.text(sub, px + pw / 2, py + ph / 2 + 0.5 * this.k, 13, "#ffffff", 700);
+            }
+          } else {
+            const sw = 88 * this.k, sh = 90 * this.k;
+            this.roundedRect(valX - sw / 2, lcy - sh / 2, sw, sh, 0.25, "#ffffff", "#111111", 2.5 * this.k);
+            this.text(tr("LIMIT"), valX, lcy - 24 * this.k, 18, "#111111", 700);
+            this.text(val, valX, lcy + 16 * this.k, 40, textColor, 700);
+          }
+        } else {
+          const r = 41 * this.k;
+          ctx.beginPath();
+          ctx.arc(valX, lcy, r, 0, Math.PI * 2);
+          ctx.lineWidth = Math.max(1.8, 3.8 * this.k);
+          ctx.strokeStyle = "rgba(239, 68, 68, 0.36)";
+          ctx.stroke();
+          this.text("--", valX, lcy + 1.5 * this.k, 34, "rgba(255,255,255,0.44)", 600);
+        }
+      }
+      ctx.restore();
+
+      // Ahead speed limit tucked neatly underneath the unified card
+      if (showLimit && limit.source === "map" && limit.aheadValid && num(limit.ahead) > 0 &&
+          Math.round(num(limit.ahead)) !== Math.round(num(limit.last))) {
+        const boxY = y + h + 14 * this.k;
+        const boxH = 112 * this.k;
+        this.roundedRect(x, boxY, w, boxH, 0.35, "rgba(8,12,18,0.72)", "rgba(255,255,255,0.22)", 2 * this.k);
+        this.text(tr("AHEAD"), x + w / 2, boxY + 24 * this.k, 24, "#9ca3af", 600);
+        this.text(Math.round(num(limit.ahead) * conv), x + w / 2, boxY + 62 * this.k, 46, "#ffffff", 700);
+        this.text(formatDistance(limit.ahead * conv, hud.isMetric), x + w / 2, boxY + 94 * this.k, 24, "#9ca3af", 500);
+      }
     }
 
     drawSetSpeed(hud, skin, status) {

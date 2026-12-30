@@ -384,17 +384,43 @@ class OnnxTrafficLightModel:
                   f"[{', '.join(f'{self.names[i]}={c}' for i, c in sorted(self.warning_ids.items()))}]")
         if not self.light_ids:
             print("[tl] WARNING: no model class maps to a traffic light - check --model")
+        self._trt_enabled = True
+        self._trt_last_try = 0.0
         self._trt_sock = None
         self._trt_mm = None
         self._trt_in = None
         self._trt_out = None
+        self._trt_in_view = None
+        self._trt_out_view = None
         self.backend_name = "opencv-dnn"
         self._try_connect_trt()
 
+    def _close_trt(self) -> None:
+        self._trt_in_view = None
+        self._trt_out_view = None
+        if getattr(self, "_trt_sock", None) is not None:
+            try:
+                self._trt_sock.close()
+            except Exception:
+                pass
+            self._trt_sock = None
+        if getattr(self, "_trt_mm", None) is not None:
+            try:
+                self._trt_mm.close()
+            except Exception:
+                pass
+            self._trt_mm = None
+        self._trt_in = None
+        self._trt_out = None
+
     def _try_connect_trt(self) -> None:
+        self._trt_last_try = time.monotonic()
         meta_path = os.environ.get("TL_TRT_META", "/dev/shm/op_trt_tl_meta.json")
         if not os.path.isfile(meta_path):
             return
+        self._close_trt()
+        mm = None
+        sock = None
         try:
             import mmap as _mmap
             with open(meta_path, encoding="utf-8") as f:
@@ -404,32 +430,52 @@ class OnnxTrafficLightModel:
             if len(ins) != 1 or len(outs) != 1:
                 return
             fd = os.open(meta["shm"], os.O_RDWR)
-            mm = _mmap.mmap(fd, int(meta["total"]), _mmap.MAP_SHARED, _mmap.PROT_READ | _mmap.PROT_WRITE)
-            os.close(fd)
+            try:
+                mm = _mmap.mmap(fd, int(meta["total"]), _mmap.MAP_SHARED, _mmap.PROT_READ | _mmap.PROT_WRITE)
+            finally:
+                os.close(fd)
+            in_b, out_b = ins[0], outs[0]
+            in_dt = np.float16 if in_b["dtype"] == "HALF" else np.float32
+            out_dt = np.float16 if out_b["dtype"] == "HALF" else np.float32
+            in_view = np.ndarray(tuple(int(d) for d in in_b["shape"]), dtype=in_dt,
+                                 buffer=mm, offset=int(in_b["offset"]))
+            out_view = np.ndarray(tuple(int(d) for d in out_b["shape"]), dtype=out_dt,
+                                  buffer=mm, offset=int(out_b["offset"]))
             sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
             sock.settimeout(2.0)
             sock.connect(meta["sock"])
             self._trt_mm = mm
             self._trt_sock = sock
-            self._trt_in = ins[0]
-            self._trt_out = outs[0]
+            self._trt_in = in_b
+            self._trt_out = out_b
+            self._trt_in_view = in_view
+            self._trt_out_view = out_view
             self.backend_name = "trt-fp16"
             print(f"[tl] TensorRT GPU daemon connected: {meta['sock']} in={self._trt_in['shape']} out={self._trt_out['shape']}")
         except Exception as e:
             print(f"[tl] TensorRT daemon unavailable ({e}), using CPU opencv-dnn")
-            self._trt_sock = None
-            self._trt_mm = None
+            in_view = out_view = None
+            if sock is not None:
+                try:
+                    sock.close()
+                except Exception:
+                    pass
+            if mm is not None:
+                try:
+                    mm.close()
+                except Exception:
+                    pass
+            self._close_trt()
 
     def _forward(self, blob: np.ndarray) -> np.ndarray:
-        if self._trt_sock is not None and self._trt_mm is not None:
+        if getattr(self, "_trt_enabled", False) and getattr(self, "_trt_sock", None) is None:
+            if time.monotonic() - getattr(self, "_trt_last_try", 0.0) >= 5.0:
+                self._try_connect_trt()
+        if getattr(self, "_trt_sock", None) is not None and getattr(self, "_trt_in_view", None) is not None:
             try:
-                in_b = self._trt_in
-                out_b = self._trt_out
-                in_dt = np.float16 if in_b["dtype"] == "HALF" else np.float32
-                out_dt = np.float16 if out_b["dtype"] == "HALF" else np.float32
-                arr = np.ascontiguousarray(blob, dtype=in_dt)
-                off_in = int(in_b["offset"])
-                self._trt_mm[off_in:off_in + arr.nbytes] = arr.tobytes()
+                if blob.shape != self._trt_in_view.shape:
+                    raise ValueError(f"blob shape {blob.shape} != TRT {self._trt_in_view.shape}")
+                self._trt_in_view[...] = blob
                 self._trt_sock.sendall(b"R")
                 resp = b""
                 while len(resp) < 9:
@@ -439,18 +485,11 @@ class OnnxTrafficLightModel:
                     resp += chunk
                 if resp[0:1] != b"K":
                     raise RuntimeError(f"trt daemon err: {resp!r}")
-                out_shape = tuple(int(d) for d in out_b["shape"])
-                out_nbytes = int(np.prod(out_shape)) * np.dtype(out_dt).itemsize
-                off_out = int(out_b["offset"])
-                out = np.frombuffer(self._trt_mm[off_out:off_out + out_nbytes], dtype=out_dt).reshape(out_shape)
-                return np.asarray(out, dtype=np.float32)
+                return np.array(self._trt_out_view, dtype=np.float32, copy=True)
             except Exception as e:
                 print(f"[tl] TRT call failed ({e}), falling back to CPU opencv-dnn")
-                try:
-                    self._trt_sock.close()
-                except Exception:
-                    pass
-                self._trt_sock = None
+                self._close_trt()
+                self._trt_last_try = time.monotonic()
                 self.backend_name = "opencv-dnn"
         self.net.setInput(blob)
         return self.net.forward()
@@ -698,21 +737,57 @@ _OIV7_OBS_IDS = np.array(sorted(OIV7_OBS_CLASSES.keys()), dtype=np.int32)
 class Oiv7ObstacleDetector:
     """Lightweight TensorRT FP16 small-obstacle/cone/pedestrian detector over /dev/shm/op_trt_obs."""
 
-    def __init__(self, meta_path: str = "/dev/shm/op_trt_obs_meta.json", conf_thresh: float = 0.30):
+    GEOM_REFRESH_S = 5.0
+    RECONNECT_INTERVAL_S = 5.0
+
+    def __init__(self, meta_path: str = "/dev/shm/op_trt_obs_meta.json",
+                 conf_thresh: float = 0.30, wide: bool = False):
         self.meta_path = meta_path
         self.conf_thresh = conf_thresh
+        self.wide = bool(wide)
         self._sock = None
         self._mm = None
         self._in = None
         self._out = None
+        self._in_view = None
+        self._out_view = None
+        self._last_try = 0.0
         self.imgsz = 640
-        self.fx = 2200.0
-        self.cam_h = 1.45
+        # Camera intrinsics & extrinsics for 3D ray-ground projection (refreshed from Params + live extrinsicsCalibration)
+        self.cam_h = 1.22
+        self._geom_size = (0, 0)
+        self._geom_ts = 0.0
+        self._K_inv: np.ndarray | None = None
+        self._R_view_from_calib: np.ndarray | None = None
+        self._cal_sm = None
+        self._cal_unavailable = False
         self._connect()
 
+    def _close(self) -> None:
+        self._in_view = None
+        self._out_view = None
+        if self._sock is not None:
+            try:
+                self._sock.close()
+            except Exception:
+                pass
+            self._sock = None
+        if self._mm is not None:
+            try:
+                self._mm.close()
+            except Exception:
+                pass
+            self._mm = None
+        self._in = None
+        self._out = None
+
     def _connect(self) -> None:
+        self._last_try = time.monotonic()
         if not os.path.isfile(self.meta_path):
             return
+        self._close()
+        mm = None
+        sock = None
         try:
             import mmap as _mmap
             with open(self.meta_path, encoding="utf-8") as f:
@@ -722,31 +797,181 @@ class Oiv7ObstacleDetector:
             if len(ins) != 1 or len(outs) != 1:
                 return
             fd = os.open(meta["shm"], os.O_RDWR)
-            mm = _mmap.mmap(fd, int(meta["total"]), _mmap.MAP_SHARED, _mmap.PROT_READ | _mmap.PROT_WRITE)
-            os.close(fd)
+            try:
+                mm = _mmap.mmap(fd, int(meta["total"]), _mmap.MAP_SHARED, _mmap.PROT_READ | _mmap.PROT_WRITE)
+            finally:
+                os.close(fd)
+            in_b, out_b = ins[0], outs[0]
+            in_dt = np.float16 if in_b["dtype"] == "HALF" else np.float32
+            out_dt = np.float16 if out_b["dtype"] == "HALF" else np.float32
+            in_view = np.ndarray(tuple(int(d) for d in in_b["shape"]), dtype=in_dt,
+                                 buffer=mm, offset=int(in_b["offset"]))
+            out_view = np.ndarray(tuple(int(d) for d in out_b["shape"]), dtype=out_dt,
+                                  buffer=mm, offset=int(out_b["offset"]))
             sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
             sock.settimeout(1.5)
             sock.connect(meta["sock"])
             self._mm = mm
             self._sock = sock
-            self._in = ins[0]
-            self._out = outs[0]
-            self.imgsz = int(ins[0]["shape"][2])
-            print(f"[obs] TensorRT FP16 obstacle detector connected: {meta['sock']} in={ins[0]['shape']} out={outs[0]['shape']}")
+            self._in = in_b
+            self._out = out_b
+            self._in_view = in_view
+            self._out_view = out_view
+            self.imgsz = int(in_b["shape"][2])
+            print(f"[obs] TensorRT FP16 obstacle detector connected: {meta['sock']} in={in_b['shape']} out={out_b['shape']} wide={self.wide}")
         except Exception as e:
             print(f"[obs] obstacle TRT daemon unavailable ({e}), disabled")
-            self._sock = None
-            self._mm = None
+            in_view = out_view = None
+            if sock is not None:
+                try:
+                    sock.close()
+                except Exception:
+                    pass
+            if mm is not None:
+                try:
+                    mm.close()
+                except Exception:
+                    pass
+            self._close()
+
+    def maybe_reconnect(self, now: float | None = None) -> None:
+        if self.active:
+            return
+        now = time.monotonic() if now is None else now
+        if now - self._last_try >= self.RECONNECT_INTERVAL_S:
+            self._connect()
 
     @property
     def active(self) -> bool:
-        return self._sock is not None and self._mm is not None
+        return self._sock is not None and self._in_view is not None and self._out_view is not None
+
+    def _set_camera_geometry(self, K: np.ndarray, rpy: np.ndarray,
+                             wide_euler: np.ndarray | None = None,
+                             cam_h: float = 1.22) -> None:
+        from openpilot.common.transformations.camera import view_frame_from_device_frame
+        from openpilot.common.transformations.orientation import rot_from_euler
+
+        K64 = np.asarray(K, dtype=np.float64).reshape(3, 3)
+        R_rpy = rot_from_euler(np.asarray(rpy, dtype=np.float64))
+        if self.wide and wide_euler is not None:
+            R_dev = rot_from_euler(np.asarray(wide_euler, dtype=np.float64)) @ R_rpy
+        else:
+            R_dev = R_rpy
+        self._R_view_from_calib = np.asarray(view_frame_from_device_frame, dtype=np.float64) @ R_dev
+        self._K_inv = np.linalg.inv(K64)
+        self.cam_h = float(np.clip(cam_h, 0.5, 3.0))
+
+    def _read_cached_calibration(self) -> tuple[np.ndarray, np.ndarray, float]:
+        rpy = np.zeros(3, dtype=np.float64)
+        wide_euler = np.zeros(3, dtype=np.float64)
+        cam_h = 1.22
+        try:
+            raw = Params().get("CalibrationParams")
+            if isinstance(raw, (bytes, bytearray)):
+                data = json.loads(raw.decode("utf-8"))
+            elif isinstance(raw, dict):
+                data = raw
+            else:
+                data = None
+            if isinstance(data, dict) and data:
+                if "rpy" in data:
+                    entry = data
+                else:
+                    cands = [v for v in data.values() if isinstance(v, dict) and "rpy" in v]
+                    entry = max(cands, key=lambda e: int(e.get("validBlocks", 0))) if cands else None
+                if entry:
+                    r = entry.get("rpy")
+                    if isinstance(r, (list, tuple)) and len(r) == 3:
+                        rpy = np.array([float(x) for x in r], dtype=np.float64)
+                    w = entry.get("wideFromDeviceEuler")
+                    if isinstance(w, (list, tuple)) and len(w) == 3:
+                        wide_euler = np.array([float(x) for x in w], dtype=np.float64)
+                    h = entry.get("height")
+                    if isinstance(h, (list, tuple)) and len(h) >= 1:
+                        cam_h = float(h[0])
+                    elif isinstance(h, (int, float)):
+                        cam_h = float(h)
+        except Exception:
+            pass
+        return rpy, wide_euler, cam_h
+
+    def _refresh_camera_geometry(self, W: int, H: int, now: float | None = None) -> None:
+        now = time.monotonic() if now is None else now
+        if self._K_inv is not None and self._geom_size == (W, H) and (now - self._geom_ts) < self.GEOM_REFRESH_S:
+            return
+        self._geom_ts = now
+        self._geom_size = (W, H)
+
+        # Intrinsics K (honouring calibrated FcamIntrinsics / EcamIntrinsics)
+        default_fl = 927.6 if self.wide else 3705.5
+        K = np.array([[default_fl * W / 1920.0, 0.0, W * 0.5],
+                      [0.0, default_fl * H / 1080.0, H * 0.5],
+                      [0.0, 0.0, 1.0]], dtype=np.float64)
+        try:
+            from openpilot.common.transformations.camera import DEVICE_CAMERAS, get_camera_intrinsics_matrix
+            cfg = DEVICE_CAMERAS[("pc", "unknown")]
+            cam = cfg.wide_road if (self.wide and cfg.wide_road is not None) else cfg.narrow_road
+            key = "EcamIntrinsics" if self.wide else "FcamIntrinsics"
+            K_cam = np.asarray(get_camera_intrinsics_matrix(key, cam), dtype=np.float64)
+            if cam.width > 0 and cam.height > 0:
+                sx = float(W) / float(cam.width)
+                sy = float(H) / float(cam.height)
+                K = K_cam.copy()
+                K[0, :] *= sx
+                K[1, :] *= sy
+        except Exception:
+            pass
+
+        rpy, wide_euler, cam_h = self._read_cached_calibration()
+
+        # Prefer live extrinsicsCalibration when available on cereal bus
+        if self._cal_sm is None and not self._cal_unavailable:
+            try:
+                self._cal_sm = messaging.SubMaster(["extrinsicsCalibration"])
+            except Exception:
+                self._cal_unavailable = True
+        if self._cal_sm is not None:
+            try:
+                self._cal_sm.update(0)
+                if self._cal_sm.alive.get("extrinsicsCalibration", False):
+                    cal = self._cal_sm["extrinsicsCalibration"]
+                    if len(cal.rpyCalib) == 3:
+                        rpy = np.array([float(x) for x in cal.rpyCalib], dtype=np.float64)
+                    if len(cal.wideFromDeviceEuler) == 3:
+                        wide_euler = np.array([float(x) for x in cal.wideFromDeviceEuler], dtype=np.float64)
+                    if len(cal.height) >= 1 and float(cal.height[0]) > 0.3:
+                        cam_h = float(cal.height[0])
+            except Exception:
+                pass
+
+        try:
+            self._set_camera_geometry(K, rpy, wide_euler if self.wide else None, cam_h)
+        except Exception:
+            self._K_inv = np.linalg.inv(K)
+            self._R_view_from_calib = np.array([[0.0, 1.0, 0.0], [0.0, 0.0, 1.0], [1.0, 0.0, 0.0]], dtype=np.float64)
+            self.cam_h = float(np.clip(cam_h, 0.5, 3.0))
+
+    def pixel_to_ground(self, u: float, v: float) -> tuple[float, float]:
+        """Intersect camera pixel (u, v) with road plane z_calib = +cam_h -> (d_rel_m, y_rel_m)."""
+        ray_cam = self._K_inv @ np.array((float(u), float(v), 1.0), dtype=np.float64)
+        ray_calib = self._R_view_from_calib.T @ ray_cam
+        x_r, y_r, z_r = float(ray_calib[0]), float(ray_calib[1]), float(ray_calib[2])
+        if x_r <= 1e-4:
+            return 80.0, 0.0
+        if z_r <= 1e-4:
+            d_rel = 80.0
+        else:
+            t = self.cam_h / z_r
+            d_rel = float(np.clip(t * x_r, 2.0, 80.0))
+        y_rel = float(d_rel * (y_r / x_r))
+        return d_rel, y_rel
 
     def detect_and_publish(self, img_bgr: np.ndarray) -> list[dict]:
         if not self.active or img_bgr is None or img_bgr.size == 0:
             return []
         try:
             H, W = img_bgr.shape[:2]
+            self._refresh_camera_geometry(W, H)
             sz = self.imgsz
             r = min(sz / max(H, 1), sz / max(W, 1))
             nw, nh = int(round(W * r)), int(round(H * r))
@@ -757,11 +982,9 @@ class Oiv7ObstacleDetector:
             padded = cv2.copyMakeBorder(resized, top, bottom, left, right, cv2.BORDER_CONSTANT, value=(114, 114, 114))
             blob = cv2.dnn.blobFromImage(padded, 1.0 / 255.0, (sz, sz), swapRB=True, crop=False)
 
-            in_dt = np.float16 if self._in["dtype"] == "HALF" else np.float32
-            out_dt = np.float16 if self._out["dtype"] == "HALF" else np.float32
-            arr = np.ascontiguousarray(blob, dtype=in_dt)
-            off_in = int(self._in["offset"])
-            self._mm[off_in:off_in + arr.nbytes] = arr.tobytes()
+            if blob.shape != self._in_view.shape:
+                raise ValueError(f"obs blob shape {blob.shape} != TRT {self._in_view.shape}")
+            self._in_view[...] = blob
             self._sock.sendall(b"R")
             resp = b""
             while len(resp) < 9:
@@ -772,11 +995,8 @@ class Oiv7ObstacleDetector:
             if resp[0:1] != b"K":
                 raise RuntimeError(f"obs daemon err: {resp!r}")
 
-            out_shape = tuple(int(d) for d in self._out["shape"])
-            out_nbytes = int(np.prod(out_shape)) * np.dtype(out_dt).itemsize
-            off_out = int(self._out["offset"])
-            raw = np.frombuffer(self._mm[off_out:off_out + out_nbytes], dtype=out_dt).reshape(out_shape)
-            pred = raw[0].T if out_shape[1] < out_shape[2] else raw[0]  # (8400, 605)
+            out_shape = self._out_view.shape
+            pred = self._out_view[0].T if out_shape[1] < out_shape[2] else self._out_view[0]  # (8400, 605)
 
             sub_scores = pred[:, 4 + _OIV7_OBS_IDS]
             best_col = np.argmax(sub_scores, axis=1)
@@ -784,7 +1004,6 @@ class Oiv7ObstacleDetector:
             cands = np.flatnonzero(best_conf >= self.conf_thresh)
 
             boxes, scores, meta_list = [], [], []
-            horizon_y = H * 0.50
             for idx in cands:
                 cid = int(_OIV7_OBS_IDS[best_col[idx]])
                 conf = float(best_conf[idx])
@@ -795,14 +1014,13 @@ class Oiv7ObstacleDetector:
                 y2 = min(float(H - 1), (cy + bh / 2 - top) / r)
                 if (x2 - x1) < 10 or (y2 - y1) < 10:
                     continue
-                # Pinhole ground-plane distance estimate from box bottom edge
-                dy = max(12.0, y2 - horizon_y)
-                d_rel = float(np.clip(self.fx * self.cam_h / dy, 2.0, 80.0))
-                y_rel = float(((x1 + x2) * 0.5 - W * 0.5) * d_rel / self.fx)
+                # Calibrated 3D ray-ground intersection at box bottom-center
+                d_rel, y_rel = self.pixel_to_ground((x1 + x2) * 0.5, y2)
                 cls_key, label_cn = OIV7_OBS_CLASSES[cid]
                 boxes.append([int(x1), int(y1), int(x2 - x1), int(y2 - y1)])
                 scores.append(conf)
                 meta_list.append((cls_key, label_cn, d_rel, y_rel, x1 / W, y1 / H, x2 / W, y2 / H))
+            pred = sub_scores = None
 
             out_obs = []
             if boxes:
@@ -836,7 +1054,10 @@ class Oiv7ObstacleDetector:
             os.replace(tmp, OBS_STATE_PATH)
             return out_obs
         except Exception as e:
-            print(f"[obs] detect error: {e}")
+            pred = sub_scores = None
+            print(f"[obs] detect error ({e}), disconnecting for retry")
+            self._close()
+            self._last_try = time.monotonic()
             return []
 
 
@@ -1362,8 +1583,12 @@ class LiveLimitReference:
 
     def __init__(self):
         self._sm = None
+        self._avail: set[str] | None = None
         self._unavailable = False
         self._polled_at: float | None = None
+
+    def _has(self, name: str) -> bool:
+        return self._avail is None or name in self._avail
 
     def _ensure(self) -> None:
         if self._sm is not None or self._unavailable:
@@ -1419,14 +1644,14 @@ class LiveLimitReference:
         except Exception:  # message shape is not worth crashing over
             pass
         try:
-            if self.BYD_NAV_MSG in getattr(self, "_avail", ()) and self._fresh(self.BYD_NAV_MSG, now, self.NAV_MAX_AGE_S):
+            if self._has(self.BYD_NAV_MSG) and self._fresh(self.BYD_NAV_MSG, now, self.NAV_MAX_AGE_S):
                 bnav = self._sm[self.BYD_NAV_MSG]
                 if bnav.speedLimitValid and 0.0 < float(bnav.speedLimitKph) <= self.MAX_KPH:
                     refs.append(("byd_nav", float(bnav.speedLimitKph)))
         except Exception:
             pass
         try:
-            if self.CARROT_MSG in getattr(self, "_avail", ()) and self._fresh(self.CARROT_MSG, now, self.CARROT_MAX_AGE_S):
+            if self._has(self.CARROT_MSG) and self._fresh(self.CARROT_MSG, now, self.CARROT_MAX_AGE_S):
                 carrot = self._sm[self.CARROT_MSG]
                 # carrot_serv publishes 0 once the navigation limit no longer
                 # belongs to the current road (or has aged out). Its age field
@@ -1484,7 +1709,7 @@ class LiveLimitReference:
         if not self._poll(now):
             return set()
         try:
-            if (self.BYD_NAV_MSG in getattr(self, "_avail", ())
+            if (self._has(self.BYD_NAV_MSG)
                     and self._fresh(self.BYD_NAV_MSG, now, self.NAV_MAX_AGE_S)):
                 bnav = self._sm[self.BYD_NAV_MSG]
                 if bnav.valid:
@@ -1493,14 +1718,14 @@ class LiveLimitReference:
                     d_ramp = float(bnav.distanceToRamp)
                     if 0.0 < d_ramp <= self.ROUTE_MAX_DISTANCE_M:
                         return {"RAMP"}
-                    if ga in (5, 6, 7) and 0.0 < d_next <= self.ROUTE_MAX_DISTANCE_M:
+                    if ga == 7 and 0.0 < d_next <= self.ROUTE_MAX_DISTANCE_M:
                         return {"UTURN"}
-                    if ga in (1, 2, 3, 4, 11, 12, 13, 14) and 0.0 < d_next <= self.ROUTE_MAX_DISTANCE_M:
+                    if ga in (1, 2, 3, 4, 5, 6, 11, 12, 13, 14) and 0.0 < d_next <= self.ROUTE_MAX_DISTANCE_M:
                         return {"SIDE_ROAD"}
         except Exception:
             pass
         try:
-            if (self.NAV_MSG in getattr(self, "_avail", ())
+            if (self._has(self.NAV_MSG)
                     and self._fresh(self.NAV_MSG, now, self.NAV_MAX_AGE_S)
                     and self._sm.valid.get(self.NAV_MSG, False)):
                 nav = self._sm[self.NAV_MSG]
@@ -1510,14 +1735,7 @@ class LiveLimitReference:
         except Exception:  # nothing to read yet
             pass
         try:
-            if self.BYD_NAV_MSG in getattr(self, "_avail", ()) and self._fresh(self.BYD_NAV_MSG, now, self.NAV_MAX_AGE_S):
-                bnav = self._sm[self.BYD_NAV_MSG]
-                if bnav.speedLimitValid and 0.0 < float(bnav.speedLimitKph) <= self.MAX_KPH:
-                    refs.append(("byd_nav", float(bnav.speedLimitKph)))
-        except Exception:
-            pass
-        try:
-            if self.CARROT_MSG in getattr(self, "_avail", ()) and self._fresh(self.CARROT_MSG, now, self.CARROT_MAX_AGE_S):
+            if self._has(self.CARROT_MSG) and self._fresh(self.CARROT_MSG, now, self.CARROT_MAX_AGE_S):
                 carrot = self._sm[self.CARROT_MSG]
                 # xTurnInfo 7 is nav_type_mapping's u-turn code. The off-ramp
                 # codes share their value with ordinary forks, so the int field
@@ -2150,7 +2368,10 @@ def parse_args():
 # (19-30 frames at 20 fps ≈ 1-1.5 s) is far slower than that, so the state
 # used to drop back to "none" between inferences. Cap the wall-clock gap
 # between inferences instead of trusting the frame skip.
-MAX_DETECT_INTERVAL = 0.3  # seconds
+MAX_DETECT_INTERVAL = 0.3  # seconds (UDP keep-alive cadence for carrot_serv)
+RAW_DETECT_INTERVAL = 0.5  # seconds (2 Hz TL/sign inference on raw NV12; UDP keep-alive stays <=0.3s)
+OBS_DETECT_INTERVAL = 0.5  # seconds (2 Hz small-obstacle inference, staggered off TL ticks)
+OBS_STAGGER_S = 0.15       # seconds (min gap after TL inference to avoid GPU contention with BigVIEW)
 
 # HEVC keyframes arrive once per GOP: 20 frames on the main road camera, 30 on
 # the wide one (loggerd/loggerd.h), i.e. 1.0 s / 1.5 s at 20 fps. Inference is
@@ -2205,7 +2426,7 @@ def main():
     model_path = args.model or MODEL_ONNX
     model = load_model(model_path, imgsz=args.imgsz)
     device = getattr(model, "backend_name", "opencv-dnn")
-    obs_detector = Oiv7ObstacleDetector()
+    obs_detector = Oiv7ObstacleDetector(wide=args.wide)
 
     # Speed signs go to the memory params speed_limit_resolver already reads.
     # Params() here is the ephemeral /dev/shm store, same as controlsd's
@@ -2331,6 +2552,8 @@ def main():
     print(f"[tl] watchdog: {watchdog_path}")
 
     last_detect_t = 0.0
+    last_tl_done_t = 0.0
+    last_obs_t = 0.0
     last_detect_msg = None
     last_detect_sent_t = 0.0
     last_sl_gate_check = 0.0
@@ -2393,10 +2616,10 @@ def main():
                         print(f"[snap] 关闭；{snapshotter.status_line()}")
 
             # UDP keep-alive: carrot_serv drops traffic_state after 0.5 s
-            # without a DETECT packet. Keyframe-aligned inference can be ~1 s
-            # apart, so resend the last confirmed result instead of running the
-            # model on a non-keyframe only to keep the state alive.
-            if has_keyframes and last_detect_msg is not None \
+            # without a DETECT packet. Both keyframe-aligned (~1 s) and raw NV12
+            # (0.5 s) inference can exceed 0.3 s, so resend the last confirmed
+            # result cheaply instead of forcing extra GPU inference passes.
+            if last_detect_msg is not None \
                and now - last_detect_sent_t >= MAX_DETECT_INTERVAL:
                 udp.send_detect(**last_detect_msg)
                 last_detect_sent_t = now
@@ -2435,10 +2658,15 @@ def main():
                 # to whatever frame we have so detection does not stall.
                 due = keyframe or (now - last_detect_t) >= KEYFRAME_STALE_S
             else:
-                # Raw NV12: no keyframes, keep the existing skip + keep-alive.
+                # Raw NV12: no keyframes; 2 Hz inference decoupled from 0.3s UDP keep-alive.
                 due = (source.frame_cnt % args.skip == 0) or \
-                      (now - last_detect_t) >= MAX_DETECT_INTERVAL
+                      (now - last_detect_t) >= RAW_DETECT_INTERVAL
             if not due:
+                obs_detector.maybe_reconnect(now)
+                if obs_detector.active and (now - last_obs_t) >= OBS_DETECT_INTERVAL \
+                   and (now - last_tl_done_t) >= OBS_STAGGER_S:
+                    obs_detector.detect_and_publish(frame)
+                    last_obs_t = time.monotonic()
                 continue
             last_detect_t = now
 
@@ -2470,8 +2698,7 @@ def main():
             # Detect
             t0 = time.monotonic()
             result = model.detect(frame, args.conf)
-            if obs_detector.active:
-                obs_detector.detect_and_publish(frame)
+            last_tl_done_t = time.monotonic()
             dets = result["dets"]
             signs = result["signs"]
             ends = result["end"]

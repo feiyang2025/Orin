@@ -19,6 +19,7 @@
 // 段布局不兼容(消费者 msgq_msg_recv size 断言崩溃), 必须随本仓库一起重编。
 
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <cstdint>
 #include <ctime>
@@ -254,6 +255,16 @@ static bool parse_yuv(const uint8_t* payload, size_t plen, FrameMeta& m, const u
   return true;
 }
 
+static void write_heartbeat(uint64_t cntW, uint64_t cntN) {
+  timespec ts{};
+  clock_gettime(CLOCK_MONOTONIC, &ts);
+  FILE* f = fopen("/run/opbridge_heartbeat.tmp", "w");
+  if (!f) return;
+  fprintf(f, "%lu %lu %ld\n", (unsigned long)cntW, (unsigned long)cntN, (long)ts.tv_sec);
+  fclose(f);
+  rename("/run/opbridge_heartbeat.tmp", "/run/opbridge_heartbeat");
+}
+
 int main(int argc, char** argv) {
   signal(SIGINT, on_sig);
   signal(SIGTERM, on_sig);
@@ -275,23 +286,23 @@ int main(int argc, char** argv) {
       "/dios/dimw/mediaProcess/imageCodec/cameraFrontNarrow"}, opts);
   printf("[bridge] subscribers ok\n");
 
+  const char* feed_cabin_env = getenv("OPBRIDGE_FEED_CABIN");
+  const bool feed_cabin = (feed_cabin_env != nullptr && atoi(feed_cabin_env) != 0);
+
   VisionIpcServer server("camerad");
-  server.create_buffers(VISION_STREAM_NARROW_ROAD, 4, 1920, 1080);
-  server.create_buffers(VISION_STREAM_WIDE_ROAD, 4, 1920, 1080);
-  server.create_buffers(VISION_STREAM_CABIN, 4, 1920, 1080);
+  server.create_buffers(VISION_STREAM_NARROW_ROAD, 8, 1920, 1080);
+  server.create_buffers(VISION_STREAM_WIDE_ROAD, 8, 1920, 1080);
+  server.create_buffers(VISION_STREAM_CABIN, feed_cabin ? 4 : 2, 1920, 1080);
   server.start_listener();
-  printf("[bridge] VisionIpcServer('camerad') started: NARROW_ROAD(narrow 30°)+WIDE_ROAD(wide 120°)+CABIN(narrow) 1920x1080 NV12\n");
+  printf("[bridge] VisionIpcServer('camerad') started: NARROW_ROAD(8)+WIDE_ROAD(8)+CABIN(%d,feed=%d) 1920x1080 NV12\n",
+         feed_cabin ? 4 : 2, feed_cabin ? 1 : 0);
   PubMaster pm({"narrowRoadCameraState", "wideRoadCameraState"});
   printf("[bridge] publishing narrowRoadCameraState and wideRoadCameraState\n");
   fflush(stdout);
 
   uint64_t cntW = 0, cntN = 0, badW = 0, badN = 0, dropW = 0, dropN = 0;
-  // 20fps 限速：50ms 内丢弃多余帧（用户要求 20fps，避免浪费）
-  const int64_t MIN_INTERVAL_MS = 25;
-  int64_t lastSendW = -1000000, lastSendN = -1000000;
+  uint64_t lastHbTotal = 0;
   while (!g_exit) {
-    timespec ts{}; clock_gettime(CLOCK_MONOTONIC, &ts);
-    int64_t nowMs = (int64_t)ts.tv_sec * 1000 + ts.tv_nsec / 1000000;
 
     // Drain wide subscriber queue to latest valid frame; release all iceoryx chunks
     // immediately after memcpy (never hold MemPool 12 chunks across IPC or log I/O).
@@ -316,13 +327,14 @@ int main(int argc, char** argv) {
       }
     }
     if (keepW) {
-      lastSendW = nowMs;
       VisionBuf* buf = server.get_buffer(VISION_STREAM_WIDE_ROAD);
-      if (buf) {
+      bool copied = false;
+      if (buf && keepW_m.dataSize <= buf->len) {
         memcpy(buf->addr, keepW_data, keepW_m.dataSize);
+        copied = true;
       }
       subW.release(keepW);
-      if (buf) {
+      if (copied) {
         const uint32_t out_frame_id = keepW_fid ? keepW_fid : (uint32_t)(cntW + 1);
         uint64_t tsof_ns = 0, teof_ns = 0;
         double delay_eof_ms = 0.0, readout_ms = 0.0;
@@ -361,32 +373,39 @@ int main(int argc, char** argv) {
       }
     }
     if (keepN) {
-      lastSendN = nowMs;
       VisionBuf* road = server.get_buffer(VISION_STREAM_NARROW_ROAD);
-      if (road) {
+      bool copiedRoad = false;
+      if (road && keepN_m.dataSize <= road->len) {
         memcpy(road->addr, keepN_data, keepN_m.dataSize);
+        copiedRoad = true;
       }
-      VisionBuf* driver = server.get_buffer(VISION_STREAM_CABIN);
-      if (driver) {
+      VisionBuf* driver = feed_cabin ? server.get_buffer(VISION_STREAM_CABIN) : nullptr;
+      bool copiedDriver = false;
+      if (driver && keepN_m.dataSize <= driver->len) {
         memcpy(driver->addr, keepN_data, keepN_m.dataSize);
+        copiedDriver = true;
       }
       subN.release(keepN);
-      if (road || driver) {
+      if (copiedRoad || copiedDriver) {
         const uint32_t out_frame_id = keepN_fid ? keepN_fid : (uint32_t)(cntN + 1);
         uint64_t tsof_ns = 0, teof_ns = 0;
         double delay_eof_ms = 0.0, readout_ms = 0.0;
         resolve_frame_timestamps_ns(keepN_m, tsof_ns, teof_ns, delay_eof_ms, readout_ms);
         VisionIpcBufExtra extra{ out_frame_id, tsof_ns, teof_ns, true };
-        if (road) server.send(road, &extra, false);
-        if (driver) server.send(driver, &extra, false);
+        if (copiedRoad) server.send(road, &extra, false);
+        if (copiedDriver) server.send(driver, &extra, false);
         publish_camera_state(pm, "narrowRoadCameraState", out_frame_id, tsof_ns, teof_ns);
         cntN++;
         if (cntN % 100 == 1) {
-          printf("[bridge] ROAD+DRIVER #%lu frame=%lu delay_eof=%.2fms readout=%.2fms\n",
+          printf("[bridge] ROAD #%lu frame=%lu delay_eof=%.2fms readout=%.2fms\n",
                  (unsigned long)cntN, (unsigned long)keepN_m.frameCount, delay_eof_ms, readout_ms);
           fflush(stdout);
         }
       }
+    }
+    if (cntW > 0 && cntN > 0 && (cntW + cntN) - lastHbTotal >= 20) {
+      lastHbTotal = cntW + cntN;
+      write_heartbeat(cntW, cntN);
     }
     usleep(3000);
   }

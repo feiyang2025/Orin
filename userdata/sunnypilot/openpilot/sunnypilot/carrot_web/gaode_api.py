@@ -604,7 +604,73 @@ HD_ROAD_TSV_CANDIDATES = (
 HD_ANCHOR_PATH = "/userdata/carrot-byd-road-refresh/state/anchor.json"
 
 
+_hd_lock = threading.Lock()
+_hd_signature = None
+_hd_result = None
+HD_LANE_PATHS = (
+  os.path.join(os.path.dirname(__file__), "web", "assets", "byd-lane-cache.json"),
+  "/userdata/openpilot/openpilot/selfdrive/carrot/web/assets/byd-lane-cache.json",
+)
+
+
+def _file_version(path):
+  try:
+    st = os.stat(path)
+    return st.st_ino, st.st_size, st.st_mtime_ns
+  except OSError:
+    return None
+
+
+def _lane_overlay():
+  # Only refresh.publish_lanes outputs a validated, explicitly tagged cache.
+  # Raw lane-frame.json and local-metre previews are never map coordinates.
+  for path in HD_LANE_PATHS:
+    try:
+      with open(path, "rb") as f:
+        raw = f.read(2_000_001)
+      if len(raw) > 2_000_000:
+        continue
+      data = json.loads(raw)
+      if not isinstance(data, dict) or data.get("coordinateSpace") != "gcj02":
+        continue
+      stamp = int(data["fetchedAtMs"])
+      lines = data["lanes"]
+      if not isinstance(lines, list) or not 0 < len(lines) <= 128:
+        continue
+      checked = []
+      for line in lines:
+        if not isinstance(line, list) or not 2 <= len(line) <= 4096:
+          raise ValueError("invalid line")
+        points = [[float(y), float(x)] for x, y in line]
+        if not all(0 < lat < 60 and 70 < lon < 140 for lat, lon in points):
+          raise ValueError("invalid coordinates")
+        checked.append(points)
+      return stamp, checked
+    except (OSError, ValueError, KeyError, OverflowError, TypeError, RecursionError):
+      continue
+  return 0, []
+
+
 def load_byd_hdmap() -> dict[str, Any]:
+  global _hd_signature, _hd_result
+  with _hd_lock:
+    paths = (*HD_ROAD_TSV_CANDIDATES, HD_ANCHOR_PATH)
+    sig = tuple((path, _file_version(path)) for path in paths)
+    if sig != _hd_signature or _hd_result is None:
+      result = _decode_hdmap()
+      # Never retain a parse made across a concurrent cache replacement.
+      if sig != tuple((path, _file_version(path)) for path in paths):
+        return {"ok": False, "roads": [], "laneLines": []}
+      _hd_signature, _hd_result = sig, result
+    # Refuse future or old lane snapshots. Never infer a lane ID from a line.
+    # A producer may rewrite a same-length lane frame within one filesystem tick.
+    stamp, lanes = _lane_overlay()
+    age_ms = time.time_ns() // 1_000_000 - stamp
+    return {**_hd_result, "laneLines": lanes if 0 <= age_ms < 300_000 else [],
+            "laneTtlMs": 300_000 - age_ms if 0 <= age_ms < 300_000 else 0}
+
+
+def _decode_hdmap() -> dict[str, Any]:
   """Load accumulated BYD HD road polylines (decoded from delta-encoded 1e-6 deg TSV) + tile bbox."""
   tsv_path = None
   for cand in HD_ROAD_TSV_CANDIDATES:
@@ -622,7 +688,7 @@ def load_byd_hdmap() -> dict[str, Any]:
       with open(tsv_path, encoding="utf-8", errors="replace") as f:
         for line in f:
           parts = line.strip().split()
-          if len(parts) < 5:
+          if len(parts) < 5 or len(parts) % 2 == 0 or len(parts) > 8193:
             continue
           try:
             road_id = parts[0]
@@ -637,6 +703,8 @@ def load_byd_hdmap() -> dict[str, Any]:
               lat_i += int(parts[j + 1])
               glat, glon = wgs84_to_gcj02(lat_i / 1e6, lon_i / 1e6)
               pts.append([round(glat, 6), round(glon, 6)])
+            if not all(0 < la < 60 and 70 < lo < 140 for la, lo in pts):
+              continue
             for la, lo in pts:
               if la < min_lat: min_lat = la
               if la > max_lat: max_lat = la
@@ -644,9 +712,9 @@ def load_byd_hdmap() -> dict[str, Any]:
               if lo > max_lon: max_lon = lo
             total_pts += len(pts)
             roads.append({"id": road_id, "pts": pts})
-          except ValueError:
+          except (ValueError, OverflowError, ArithmeticError):
             continue
-    except Exception:
+    except OSError:
       pass
 
   anchor = None

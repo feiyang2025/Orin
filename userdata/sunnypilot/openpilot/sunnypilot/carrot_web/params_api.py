@@ -586,6 +586,12 @@ def _has_model_params(items: list[dict]) -> bool:
 
 NOA_NAV_INPUT_KEY = "BydNoaModelNavInput"
 NOA_NAV_INPUT_PATH = "/applog/sunnypilot/params/d/BydNoaModelNavInput"
+BIGVIEW_PRECISION_KEY = "BigViewPrecision"
+BIGVIEW_PRECISION_PATH = "/applog/sunnypilot/params/d/BigViewPrecision"
+BIGVIEW_PRECISION_PLANS = {
+  "fp16": "/userdata/sunnypilot/tmpwork/big_fp16_opt.plan",
+  "fp32": "/userdata/sunnypilot/tmpwork/big_f32.plan",
+}
 PATH_BAND_KEY = "OPPathBand"
 PATH_BAND_PATH = "/applog/sunnypilot/params/d/OPPathBand"
 AR_ARROW_KEY = "ARArrowOverlay"
@@ -768,6 +774,77 @@ def _write_noa_nav_input(val: bool) -> bool:
   return bool(val)
 
 
+def _read_bigview_precision() -> str:
+  try:
+    with open(BIGVIEW_PRECISION_PATH, "r", encoding="utf-8") as f:
+      val = f.read().strip().lower()
+    if val in BIGVIEW_PRECISION_PLANS:
+      return val
+  except Exception:
+    pass
+  return "fp16"
+
+
+def _write_bigview_precision(val) -> str:
+  import os
+  norm = str(val or "").strip().lower()
+  if norm not in BIGVIEW_PRECISION_PLANS:
+    raise ValueError(f"invalid BigViewPrecision: {val!r} (expected fp16 or fp32)")
+  os.makedirs(os.path.dirname(BIGVIEW_PRECISION_PATH), exist_ok=True)
+  tmp = BIGVIEW_PRECISION_PATH + ".tmp"
+  with open(tmp, "w", encoding="utf-8") as f:
+    f.write(norm)
+  os.chmod(tmp, 0o666)
+  os.replace(tmp, BIGVIEW_PRECISION_PATH)
+  return norm
+
+
+def _live_trt_plan() -> str:
+  try:
+    with open("/dev/shm/op_trt_big_meta.json", "r", encoding="utf-8") as f:
+      return str(json.load(f).get("plan") or "")
+  except Exception:
+    return ""
+
+
+def _restart_bigview_daemon() -> None:
+  import subprocess
+  script = (
+    "rm -f /dev/shm/op_trt_big_meta.json; "
+    "systemctl restart trt-daemon-bigview.service; "
+    "for i in $(seq 1 60); do [ -f /dev/shm/op_trt_big_meta.json ] && break; sleep 0.5; done; "
+    "sleep 0.5; pkill -f '[s]elfdrive.modeld.modeld' || true"
+  )
+  try:
+    subprocess.Popen(["/bin/bash", "-c", script], start_new_session=True)
+  except Exception:
+    pass
+
+
+def _bigview_precision_entry() -> dict:
+  cur = _read_bigview_precision()
+  return {
+    "key": BIGVIEW_PRECISION_KEY,
+    "type": "string",
+    "value": cur,
+    "default": "fp16",
+    "modified": cur != "fp16",
+    "group": "models",
+    "label": "BigVIEW 推理精度（FP16 / FP32）",
+    "description": [
+      "在 FP16 混合精度（big_fp16_opt.plan，推荐，约 18.5 ms）与 FP32 原始精度（big_f32.plan，备份，约 24.8 ms）之间一键切换，自动重启 TensorRT 引擎。请停车/退出巡航后操作。"
+    ],
+    "widget": "select",
+    "visible": True,
+    "enabled": True,
+    "livePlan": _live_trt_plan(),
+    "options": [
+      {"value": "fp16", "label": "FP16 混合精度（推荐 ~18.5 ms）"},
+      {"value": "fp32", "label": "FP32 原始精度（对比 ~24.8 ms）"},
+    ],
+  }
+
+
 def _noa_nav_input_entry() -> dict:
   cur = _read_noa_nav_input()
   return {
@@ -779,7 +856,7 @@ def _noa_nav_input_entry() -> dict:
     "group": "navigation",
     "label": "开启高速 NOA（大模型导航融合）",
     "description": [
-      "将 BYD 自动缓存高精路网与高德导航路线输入 BigVIEW / N16 大模型，实现路口提前选道与转弯引导（默认关闭，建议先核对上方灰度预览图对齐后再开启）。"
+      "优先将高德高精车道图（lane_map.json）与全局最优车道带（lane_route.json，回退 road_accumulator.tsv / web_nav.json）输入 BigVIEW / N16 大模型，实现路口提前选道与转弯引导（默认关闭，建议上车核对上方灰度预览图对齐后再开启）。"
     ],
     "widget": "switch",
     "visible": True,
@@ -797,6 +874,7 @@ def catalog(params: Params | None = None) -> dict:
     if choices:
       # Keep the selector at the top of the Models group.
       index = next((i for i, item in enumerate(items) if item["group"] == "models"), len(items))
+      items.insert(index, _bigview_precision_entry())
       items.insert(index, _model_selection_entry(params, choices))
   # Inject NOA model nav input + decoupled OPPathBand/ARArrowOverlay + opacity tuning into navigation group.
   nav_idx = next((i for i, item in enumerate(items) if item["group"] == "navigation"), len(items))
@@ -901,6 +979,15 @@ def set_param(key: str, value, params: Params | None = None) -> dict:
     _apply_model_selection(value, params)
     return _model_selection_entry(params, model_choices(params))
 
+  if name == BIGVIEW_PRECISION_KEY:
+    prec = _write_bigview_precision(value)
+    cur_pc = str(params.get("PcModelName") or "").strip() if PC else ""
+    if cur_pc != "N16_Nav":
+      _restart_bigview_daemon()
+    entry = _bigview_precision_entry()
+    entry["targetPlan"] = BIGVIEW_PRECISION_PLANS[prec]
+    return entry
+
   if name == NOA_NAV_INPUT_KEY:
     parsed_b = value if isinstance(value, bool) else str(value).strip().lower() in _TRUE
     _write_noa_nav_input(parsed_b)
@@ -945,6 +1032,13 @@ def reset_param(key: str, params: Params | None = None) -> dict:
   if name == MODEL_SELECT_KEY:
     _apply_model_selection("", params)
     return _model_selection_entry(params, model_choices(params))
+
+  if name == BIGVIEW_PRECISION_KEY:
+    _write_bigview_precision("fp16")
+    cur_pc = str(params.get("PcModelName") or "").strip() if PC else ""
+    if cur_pc != "N16_Nav":
+      _restart_bigview_daemon()
+    return _bigview_precision_entry()
 
   if name == NOA_NAV_INPUT_KEY:
     _write_noa_nav_input(False)

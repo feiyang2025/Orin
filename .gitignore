@@ -17,3 +17,11 @@ __pycache__/
 userdata/sunnypilot/params/
 userdata/cambridge/sensors/imu_calibration_status.json
 userdata/sunnypilot/panda/board/crypto/certs/debug
+userdata/rtk_client/
+userdata/rtk_kit/
+userdata/carrot-byd-road-refresh/
+userdata/frp/
+userdata/scripts/start_vnc.sh
+**/amap_config.json
+timing.cache
+timing.cache.lock

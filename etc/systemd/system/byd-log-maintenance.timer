@@ -1,0 +1,10 @@
+[Unit]
+Description=Run BYD Openpilot Log Rotation and SHM Cleanup Hourly
+
+[Timer]
+OnBootSec=2min
+OnUnitActiveSec=1h
+Persistent=true
+
+[Install]
+WantedBy=timers.target

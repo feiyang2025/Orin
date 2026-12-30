@@ -1,0 +1,6 @@
+[Unit]
+Description=BYD Openpilot Log Rotation and Stale SHM Cleanup
+
+[Service]
+Type=oneshot
+ExecStart=/userdata/cambridge/byd-maintenance.sh

@@ -44,6 +44,37 @@ class Guidance:
     return action, d, point
 
 
+  def lane_match(self, store, gps, model_v2=None):
+    """Query real GaodeHQ lane matching + modelV2 4-rule fusion for AR HUD."""
+    try:
+      import sys as _sys
+      if "/userdata/lane_extractor" not in _sys.path:
+        _sys.path.insert(0, "/userdata/lane_extractor")
+      import lane_matcher as _lm
+      import vision_fusion as _vf
+      if not gps or not gps.get("hasFix"):
+        return None
+      vl = _vf.extract_vision_lanes(model_v2) if model_v2 is not None else None
+      nv = self.nav or {}
+      route_info = None
+      if nv.get("valid") and nv.get("naviStatus") == 1:
+        route_info = {
+          "guideCode": int(nv.get("guideAction") or 0),
+          "nextDistM": float(nv.get("distanceToNextGuidance") or 0.0),
+        }
+      return _lm.match_and_guide(
+        lat_wgs=gps.get("lat"), lon_wgs=gps.get("lon"),
+        heading_deg=gps.get("bearingDeg") if gps.get("bearingDeg") is not None else gps.get("bearing"),
+        rtk_state=str(gps.get("rtkState") or "SINGLE"),
+        rtk_used=bool(gps.get("rtkUsed")),
+        h_acc_m=gps.get("hAcc"),
+        route_info=route_info,
+        vision_lanes=vl,
+      )
+    except Exception:
+      return None
+
+
 def anchor(model, gps, target, d):
   frame = model["frame"]
   ground = frame.get("ground")

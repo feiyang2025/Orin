@@ -42,6 +42,7 @@ CONNECT_RETRY_INTERVAL = 0.1
 FIRST_FRAME_TIMEOUT_MS = int(float(os.getenv("CARROT_MJPEG_FIRST_FRAME_TIMEOUT", "2.0")) * 1000)
 STALL_TIMEOUT_MS = int(float(os.getenv("CARROT_MJPEG_STALL_TIMEOUT", "5.0")) * 1000)
 RECV_TIMEOUT_MS = 100
+WIDE_FALLBACK_MISSES = int(os.getenv("CARROT_WIDE_FALLBACK_MISSES", "5"))
 # When the newest frame was handed to a client.  A browser cannot notice that a
 # multipart stream went quiet: no event fires when the body stops arriving, so a
 # dead camera would just freeze the picture.  The page reads this back through
@@ -219,9 +220,12 @@ def serve(handler: Any) -> None:
   last_frame = time.monotonic()
   pending = [first]
   wide_retry_at = 0.0
+  wide_misses = 0
   try:
     while True:
       want_wide = cw_state.want_wide_camera()
+      if not want_wide:
+        wide_misses = 0
       if pending:
         buf = pending.pop()
       else:
@@ -229,15 +233,19 @@ def serve(handler: Any) -> None:
         if want_wide and wide_client is not None and time.monotonic() >= wide_retry_at:
           buf = wide_client.recv(RECV_TIMEOUT_MS)
           if buf is not None:
+            wide_misses = 0
             active_wide = True
             active_client = wide_client
           else:
-            wide_retry_at = time.monotonic() + 2.0
-            if narrow_client is not None:
-              buf = narrow_client.recv(RECV_TIMEOUT_MS)
-              if buf is not None:
-                active_wide = False
-                active_client = narrow_client
+            wide_misses += 1
+            if wide_misses >= WIDE_FALLBACK_MISSES:
+              wide_misses = 0
+              wide_retry_at = time.monotonic() + 2.0
+              if narrow_client is not None:
+                buf = narrow_client.recv(RECV_TIMEOUT_MS)
+                if buf is not None:
+                  active_wide = False
+                  active_client = narrow_client
         elif narrow_client is not None:
           buf = narrow_client.recv(RECV_TIMEOUT_MS)
           if buf is not None:

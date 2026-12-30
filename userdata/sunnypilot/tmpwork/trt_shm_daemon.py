@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""/dev/shm TensorRT inference daemon for the BigVIEW engine (TRT 8.6.15, py3.8).
+"""/dev/shm TensorRT inference daemon for the BigVIEW/N16 engine (TRT 8.6.15, py3.8).
 
 Speaks the same one-byte RPC protocol as the reference md_v3 trt daemon:
   meta json  {"shm", "total", "sock", "bindings": [{name, dtype, shape, offset, input}]}
@@ -15,11 +15,13 @@ import ctypes
 import json
 import mmap
 import os
+import signal
 import socket
 import sys
 import time
 
 import tensorrt as trt
+
 
 def _resolve_plan(default_plan: str) -> str:
   try:
@@ -29,6 +31,19 @@ def _resolve_plan(default_plan: str) -> str:
       cand = "/userdata/sunnypilot/tmpwork/n16_fp16_ln32.plan"
       if os.path.isfile(cand):
         return cand
+  except Exception:
+    pass
+  try:
+    with open("/applog/sunnypilot/params/d/BigViewPrecision", "r", encoding="utf-8") as f:
+      prec = f.read().strip().lower()
+    if prec == "fp32":
+      cand = "/userdata/sunnypilot/tmpwork/big_f32.plan"
+    elif prec == "fp16":
+      cand = "/userdata/sunnypilot/tmpwork/big_fp16_opt.plan"
+    else:
+      cand = ""
+    if cand and os.path.isfile(cand):
+      return cand
   except Exception:
     pass
   return default_plan
@@ -52,11 +67,16 @@ cudart = _cudart
 assert cudart is not None, "no libcudart found"
 
 cudart.cudaMalloc.argtypes = [ctypes.POINTER(ctypes.c_void_p), ctypes.c_size_t]
+cudart.cudaFree.argtypes = [ctypes.c_void_p]
 cudart.cudaMemcpy.argtypes = [ctypes.c_void_p, ctypes.c_void_p, ctypes.c_size_t, ctypes.c_int]
 cudart.cudaMemcpyAsync.argtypes = [ctypes.c_void_p, ctypes.c_void_p, ctypes.c_size_t, ctypes.c_int, ctypes.c_void_p]
 cudart.cudaMemset.argtypes = [ctypes.c_void_p, ctypes.c_int, ctypes.c_size_t]
 cudart.cudaHostRegister.argtypes = [ctypes.c_void_p, ctypes.c_size_t, ctypes.c_uint]
+cudart.cudaHostUnregister.argtypes = [ctypes.c_void_p]
+cudart.cudaDeviceGetStreamPriorityRange.argtypes = [ctypes.POINTER(ctypes.c_int), ctypes.POINTER(ctypes.c_int)]
 cudart.cudaStreamCreateWithFlags.argtypes = [ctypes.POINTER(ctypes.c_void_p), ctypes.c_uint]
+cudart.cudaStreamCreateWithPriority.argtypes = [ctypes.POINTER(ctypes.c_void_p), ctypes.c_uint, ctypes.c_int]
+cudart.cudaStreamDestroy.argtypes = [ctypes.c_void_p]
 cudart.cudaStreamBeginCapture.argtypes = [ctypes.c_void_p, ctypes.c_int]
 cudart.cudaStreamEndCapture.argtypes = [ctypes.c_void_p, ctypes.POINTER(ctypes.c_void_p)]
 cudart.cudaGraphInstantiate.argtypes = [ctypes.POINTER(ctypes.c_void_p), ctypes.c_void_p,
@@ -65,6 +85,7 @@ cudart.cudaGraphLaunch.argtypes = [ctypes.c_void_p, ctypes.c_void_p]
 cudart.cudaStreamSynchronize.argtypes = [ctypes.c_void_p]
 cudart.cudaDeviceSynchronize.argtypes = []
 H2D, D2H = 1, 2
+CUDA_STREAM_NON_BLOCKING = 1
 
 DT_NAME = {trt.float32: "FLOAT", trt.float16: "HALF", trt.uint8: "UINT8",
            trt.int8: "INT8", trt.int32: "INT32", trt.bool: "BOOL"}
@@ -144,8 +165,19 @@ def main():
     bindings_p1[in_idx], bindings_p1[out_idx] = bindings_p0[out_idx], bindings_p0[in_idx]
   bindings_phases = [bindings_p0, bindings_p1]
 
+  # Create highest-priority non-blocking stream so driving policy preempts advisory obs/tl daemons
   graph_stream = ctypes.c_void_p()
-  ck(cudart.cudaStreamCreateWithFlags(ctypes.byref(graph_stream), 1), "streamCreateWithFlags")
+  stream_prio = 0
+  least_p, greatest_p = ctypes.c_int(0), ctypes.c_int(0)
+  if cudart.cudaDeviceGetStreamPriorityRange(ctypes.byref(least_p), ctypes.byref(greatest_p)) == 0:
+    rc_s = cudart.cudaStreamCreateWithPriority(ctypes.byref(graph_stream), CUDA_STREAM_NON_BLOCKING, greatest_p.value)
+    if rc_s == 0:
+      stream_prio = greatest_p.value
+    else:
+      ck(cudart.cudaStreamCreateWithFlags(ctypes.byref(graph_stream), CUDA_STREAM_NON_BLOCKING), "streamCreateWithFlags")
+  else:
+    ck(cudart.cudaStreamCreateWithFlags(ctypes.byref(graph_stream), CUDA_STREAM_NON_BLOCKING), "streamCreateWithFlags")
+
   graph_execs = [None, None]
   phase = 0
 
@@ -191,7 +223,7 @@ def main():
         gexec = ctypes.c_void_p()
         ck(cudart.cudaGraphInstantiate(ctypes.byref(gexec), graph, None, None, 0), f"instantiate[{p_idx}]")
         graph_execs[p_idx] = gexec
-      print(f"CUDA graph captured (phases={n_phases}, gpu_state={gpu_state_enabled}, pinned={pinned})", flush=True)
+      print(f"CUDA graph captured (phases={n_phases}, gpu_state={gpu_state_enabled}, pinned={pinned}, prio={stream_prio})", flush=True)
     except Exception as e:  # noqa: BLE001
       graph_execs = [None, None]
       print(f"CUDA graph capture failed ({e!r}), falling back to execute_async_v2", flush=True)
@@ -199,10 +231,11 @@ def main():
   zero_all_states()
 
   meta = {"shm": SHM, "total": total, "sock": SOCKP, "plan": PLAN,
-          "gpu_state": gpu_state_enabled, "pinned": pinned,
+          "gpu_state": gpu_state_enabled, "pinned": pinned, "stream_priority": stream_prio,
           "bindings": [{k: b[k] for k in ("name", "dtype", "shape", "offset", "input")} for b in binfo]}
   with open(META + ".tmp", "w") as f:
     json.dump(meta, f, indent=1)
+  os.chmod(META + ".tmp", 0o666)
   os.replace(META + ".tmp", META)
 
   try:
@@ -212,8 +245,16 @@ def main():
   srv = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
   srv.bind(SOCKP)
   os.chmod(SOCKP, 0o666)
-  srv.listen(1)
-  print(f"listening {SOCKP} bindings={len(binfo)} total={total} gpu_state={gpu_state_enabled} h2d={sum(b['nbytes'] for b in h2d_list)} d2h={sum(b['nbytes'] for b in d2h_list)}", flush=True)
+  srv.listen(4)
+  srv.settimeout(1.0)
+  print(f"listening {SOCKP} bindings={len(binfo)} total={total} gpu_state={gpu_state_enabled} prio={stream_prio} h2d={sum(b['nbytes'] for b in h2d_list)} d2h={sum(b['nbytes'] for b in d2h_list)}", flush=True)
+
+  stop = False
+  def _on_sig(*_):
+    nonlocal stop
+    stop = True
+  signal.signal(signal.SIGTERM, _on_sig)
+  signal.signal(signal.SIGINT, _on_sig)
 
   stats = []
 
@@ -224,41 +265,79 @@ def main():
       print(f"run stats n={len(stats)} min {s[0]:.2f} med {s[len(s)//2]:.2f} max {s[-1]:.2f} ms", flush=True)
       stats.clear()
 
-  while True:
-    conn, _ = srv.accept()
-    print("client connected", flush=True)
-    conn.settimeout(60)
-    try:
-      while True:
-        cmd = conn.recv(1)
-        if not cmd:
-          break
-        if cmd == b"R":
-          ms = run_once()
-          note_run(ms)
-          conn.sendall(b"K" + f"{ms:8.3f}".encode())
-        elif cmd == b"S":
-          conn.sendall(b"K" if gpu_state_enabled else b"E")
-        elif cmd == b"Z":
-          t0 = time.perf_counter()
-          zero_all_states()
-          ms = (time.perf_counter() - t0) * 1e3
-          conn.sendall(b"K" + f"{ms:8.3f}".encode())
-        elif cmd == b"Q":
-          conn.sendall(b"K" + b"    exit")
-          conn.close()
-          print("quit on request", flush=True)
-          return
-        else:
-          conn.sendall(b"ERR       ")
-    except socket.timeout:
-      print("client timeout", flush=True)
-    except Exception as e:  # noqa: BLE001
-      print("conn error:", repr(e), flush=True)
-    finally:
+  try:
+    while not stop:
       try:
-        conn.close()
+        conn, _ = srv.accept()
+      except socket.timeout:
+        continue
+      except OSError:
+        break
+      print("client connected", flush=True)
+      conn.settimeout(1.0)
+      try:
+        while not stop:
+          try:
+            cmd = conn.recv(1)
+          except socket.timeout:
+            continue
+          if not cmd:
+            break
+          if cmd == b"R":
+            ms = run_once()
+            note_run(ms)
+            conn.sendall(b"K" + f"{ms:8.3f}".encode())
+          elif cmd == b"S":
+            conn.sendall(b"K" if gpu_state_enabled else b"E")
+          elif cmd == b"Z":
+            t0 = time.perf_counter()
+            zero_all_states()
+            ms = (time.perf_counter() - t0) * 1e3
+            conn.sendall(b"K" + f"{ms:8.3f}".encode())
+          elif cmd == b"Q":
+            conn.sendall(b"K" + b"    exit")
+            print("quit on request", flush=True)
+            stop = True
+            break
+          else:
+            conn.sendall(b"ERR      ")
+      except (ConnectionError, BrokenPipeError, OSError) as e:
+        print("conn closed:", repr(e), flush=True)
+      except Exception as e:  # noqa: BLE001
+        print("conn error:", repr(e), flush=True)
+      finally:
+        try:
+          conn.close()
+        except Exception:
+          pass
+  finally:
+    try:
+      srv.close()
+    except Exception:
+      pass
+    if pinned:
+      try:
+        cudart.cudaHostUnregister(ctypes.c_void_p(base))
       except Exception:
+        pass
+    try:
+      mm.close()
+    except Exception:
+      pass
+    for b in binfo:
+      if b["dev"] is not None:
+        try:
+          cudart.cudaFree(b["dev"])
+        except Exception:
+          pass
+    try:
+      cudart.cudaStreamDestroy(graph_stream)
+    except Exception:
+      pass
+    for p in (SOCKP, META, SHM):
+      try:
+        os.unlink(p)
+      except OSError:
         pass
 
 

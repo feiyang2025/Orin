@@ -4,6 +4,7 @@ driver or synchronization errors after submission.
 """
 
 import ctypes as c
+import os
 import numpy as np
 from tinygrad.dtype import dtypes
 from openpilot.selfdrive.modeld import trt_runner
@@ -11,7 +12,28 @@ from tinygrad.device import Device
 
 V, S = c.c_void_p, c.c_size_t
 gpu = c.CDLL("libcuda.so.1")
-rtc = c.CDLL("/usr/local/cuda/lib64/libnvrtc.so.11.2")
+
+
+def _load_nvrtc():
+  cands = []
+  env_path = os.getenv("NVRTC_PATH")
+  if env_path:
+    cands.append(env_path)
+  cands.extend([
+    "/usr/local/cuda/lib64/libnvrtc.so.11.2",
+    "/usr/local/cuda/lib64/libnvrtc.so.11.4",
+    "libnvrtc.so",
+  ])
+  last_err = None
+  for cand in cands:
+    try:
+      return c.CDLL(cand)
+    except OSError as exc:
+      last_err = exc
+  raise OSError(f"unable to load libnvrtc from {cands}: {last_err}")
+
+
+rtc = _load_nvrtc()
 
 
 def ok(x):
@@ -23,9 +45,10 @@ class Bridge:
   @staticmethod
   def eligible(client, name):
     dst = client.views.get("new_img")
+    expected_plan = trt_runner.expected_plan_for(name)
     return (
-      name == "BigVIEW"
-      and client.meta.get("plan") == trt_runner.DEVICE_PLANS["BigVIEW"]
+      expected_plan is not None
+      and client.meta.get("plan") == expected_plan
       and client.meta.get("sock") == trt_runner.DEFAULT_SOCKET
       and client.meta.get("pinned")
       and isinstance(dst, np.ndarray)

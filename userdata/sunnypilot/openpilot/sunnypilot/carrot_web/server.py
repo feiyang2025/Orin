@@ -280,6 +280,10 @@ class CarrotWebHandler(BaseHTTPRequestHandler):
         res = gaode_api.search_tips(q.get("q", [""])[0], q.get("city", [""])[0], q.get("location", [""])[0])
         self._send_json(200, res)
       elif parsed.path == "/api/gaode/stop":
+        try:
+          os.remove("/run/carrot-byd-nav-live/lane_route.json")
+        except OSError:
+          pass
         self._send_json(200, gaode_api.stop_route())
       elif parsed.path == "/api/gaode/route":
         if method == "POST":
@@ -295,6 +299,209 @@ class CarrotWebHandler(BaseHTTPRequestHandler):
           self._send_json(200, {"ok": True, "route": gaode_api.active_route()})
       elif parsed.path == "/api/gaode/hdmap":
         self._send_json(200, gaode_api.load_byd_hdmap())
+      elif parsed.path == "/api/gaode/lane_match":
+        import sys as _sys
+        if "/userdata/lane_extractor" not in _sys.path:
+          _sys.path.insert(0, "/userdata/lane_extractor")
+        try:
+          import lane_matcher as _lm
+          if method == "POST":
+            raw = self._read_body()
+            body = json.loads(raw) if raw else {}
+            lat = body.get("lat")
+            lon = body.get("lon")
+            hdg = body.get("heading")
+            rtk_st = str(body.get("rtkState") or "SINGLE")
+            rtk_used = bool(body.get("rtkUsed"))
+            h_acc = body.get("hAcc")
+            route_info = body.get("routeInfo")
+          else:
+            st_snap = self.state_store.snapshot() if hasattr(self, "state_store") and self.state_store else {}
+            g = (st_snap or {}).get("gps") or {}
+            lat = g.get("lat")
+            lon = g.get("lon")
+            hdg = g.get("bearingDeg") if g.get("bearingDeg") is not None else g.get("bearing")
+            rtk_st = str(g.get("rtkState") or "SINGLE")
+            rtk_used = bool(g.get("rtkUsed"))
+            h_acc = g.get("hAcc")
+            route_info = None
+          vision_lanes = None
+          try:
+            import vision_fusion as _vf
+            ev = None
+            if hasattr(self, "state_store") and self.state_store:
+              if hasattr(self.state_store, "raw"):
+                ev = self.state_store.raw("modelV2")
+              elif hasattr(self.state_store, "latest_messages"):
+                ev = (self.state_store.latest_messages() or {}).get("modelV2")
+            vision_lanes = _vf.extract_vision_lanes(ev)
+          except Exception:
+            vision_lanes = None
+          res = _lm.match_and_guide(
+            lat_wgs=float(lat) if lat is not None else None,
+            lon_wgs=float(lon) if lon is not None else None,
+            heading_deg=float(hdg) if hdg is not None else None,
+            rtk_state=rtk_st, rtk_used=rtk_used,
+            h_acc_m=float(h_acc) if h_acc is not None else None,
+            route_info=route_info,
+            vision_lanes=vision_lanes,
+          )
+          res["visionReady"] = True
+          res["visionActive"] = vision_lanes is not None
+          if vision_lanes is not None:
+            res["vision"] = vision_lanes
+          self._send_json(200, res)
+        except Exception as exc:
+          self._send_json(200, {"ok": False, "matched": False, "reason": str(exc)})
+      elif parsed.path == "/api/gaode/sim_path":
+        import math as _math
+        try:
+          lm_data = None
+          for lp in ("/run/carrot-byd-nav-live/lane_map.json", "/userdata/carrot-byd-road-refresh/state/lane_map.json"):
+            try:
+              with open(lp, "r", encoding="utf-8") as lf:
+                lm_data = json.load(lf)
+              break
+            except (OSError, ValueError):
+              continue
+          if not lm_data or not lm_data.get("lanes"):
+            self._send_json(200, {"ok": False, "error": "no lane_map"})
+          else:
+            by_id = {l["id"]: l for l in lm_data["lanes"]}
+            by_lg = {}
+            for l in lm_data["lanes"]:
+              by_lg.setdefault(l["lgId"], []).append(l)
+            for gl in by_lg.values():
+              gl.sort(key=lambda x: x["laneIdx"])
+            # Prefer real 北凤道 4-lane -> 3-lane -> 2-lane corridor lg=33495889
+            start_lg = "33495889" if "33495889" in by_lg else max(by_lg.keys(), key=lambda k: len(by_lg[k]))
+            cur_lg = start_lg
+            seen = set()
+            segs = []
+            for step in range(9):
+              if cur_lg in seen or cur_lg not in by_lg:
+                break
+              seen.add(cur_lg)
+              gl = by_lg[cur_lg]
+              # Pick simulated lane index: start rightmost, smoothly shift left across corridor!
+              if step <= 2:
+                pick = len(gl) - 1
+              elif step <= 4:
+                pick = max(0, len(gl) - 2)
+              else:
+                pick = 0
+              ln = gl[pick]
+              segs.append({
+                "lgId": cur_lg, "laneId": ln["id"], "laneIdx": ln["laneIdx"],
+                "laneCount": len(gl), "lStyle": ln.get("lStyle", ""), "rStyle": ln.get("rStyle", ""),
+                "widthM": ln.get("widthM", 3.6), "pts": ln["pts"],
+              })
+              nxts = []
+              for l in gl:
+                for nid in (l.get("next") or []):
+                  nl = by_id.get(nid)
+                  if nl and nl["lgId"] not in seen:
+                    nxts.append(nl["lgId"])
+              if not nxts:
+                break
+              cur_lg = max(set(nxts), key=lambda x: len(by_lg[x]))
+            # Interpolate smooth ~2.5m-spaced simulation frames (GCJ-02 -> approx WGS84)
+            import sys as _sys
+            if "/userdata/lane_extractor" not in _sys.path:
+              _sys.path.insert(0, "/userdata/lane_extractor")
+            import lane_matcher as _lm
+            frames = []
+            cum_m = 0.0
+            for si, seg in enumerate(segs):
+              pts = seg["pts"]
+              for pi in range(len(pts) - 1):
+                a, b = pts[pi], pts[pi + 1]
+                dy = (b[0] - a[0]) * 111320.0
+                dx = (b[1] - a[1]) * 111320.0 * _math.cos(_math.radians(a[0]))
+                L = _math.hypot(dx, dy)
+                if L < 0.2:
+                  continue
+                hdg = _math.degrees(_math.atan2(dx, dy)) % 360.0
+                steps_n = max(1, int(L / 4.0))
+                for k in range(steps_n):
+                  t = k / float(steps_n)
+                  gla = a[0] + (b[0] - a[0]) * t
+                  glo = a[1] + (b[1] - a[1]) * t
+                  # Small realistic drift right before lane change (demonstrates solid-line alert naturally if solid)
+                  gl_chk, glo_chk = _lm.wgs84_to_gcj02(gla, glo)
+                  wla = gla - (gl_chk - gla)
+                  wlo = glo - (glo_chk - glo)
+                  frames.append({
+                    "gcjLat": round(gla, 7), "gcjLon": round(glo, 7),
+                    "wgsLat": round(wla, 7), "wgsLon": round(wlo, 7),
+                    "heading": round(hdg, 1), "sM": round(cum_m + t * L, 1),
+                    "segIdx": si, "targetLane": seg["laneIdx"], "laneCount": seg["laneCount"],
+                  })
+                cum_m += L
+            for fr in frames:
+              fr["remM"] = round(max(10.0, cum_m - fr["sM"]), 1)
+            self._send_json(200, {"ok": True, "name": "北凤道 4→3→2 车道拓扑实测模拟", "totalM": round(cum_m, 1), "frameCount": len(frames), "frames": frames})
+        except Exception as exc:
+          self._send_json(200, {"ok": False, "error": str(exc)})
+      elif parsed.path == "/api/gaode/lane_prefetch":
+        import sys as _sys
+        if "/userdata/lane_extractor" not in _sys.path:
+          _sys.path.insert(0, "/userdata/lane_extractor")
+        try:
+          import lane_route_prefetch as _pf
+          if method == "POST":
+            raw = self._read_body()
+            body = json.loads(raw) if raw else {}
+            spd = 0.0
+            try:
+              snap = self.state_store.snapshot() if hasattr(self, "state_store") and self.state_store else {}
+              spd = float((snap or {}).get("vEgoKph") or 0.0)
+            except Exception:
+              spd = 0.0
+            res = _pf.start_prefetch_async(body.get("polyline") or [], force=bool(body.get("force")), speed_kph=spd)
+          else:
+            res = _pf.read_status()
+          self._send_json(200, res)
+        except Exception as exc:
+          self._send_json(200, {"state": "error", "message": str(exc)})
+      elif parsed.path == "/api/gaode/lane_route":
+        import sys as _sys
+        if "/userdata/lane_extractor" not in _sys.path:
+          _sys.path.insert(0, "/userdata/lane_extractor")
+        try:
+          import lane_router as _lr
+          body = {}
+          if method == "POST":
+            raw = self._read_body()
+            body = json.loads(raw) if raw else {}
+          res = _lr.plan_lane_route(
+            route_polyline=body.get("polyline"),
+            orig_gcj=body.get("origGcj"),
+            dest_gcj=body.get("destGcj"),
+            start_lane_id=body.get("startLaneId"),
+            goal_lane_id=body.get("goalLaneId"),
+          )
+          if res.get("routed"):
+            try:
+              tmp_lr = "/run/carrot-byd-nav-live/lane_route.json.tmp"
+              with open(tmp_lr, "w", encoding="utf-8") as lrf:
+                json.dump(res, lrf, ensure_ascii=False, separators=(",", ":"))
+              os.replace(tmp_lr, "/run/carrot-byd-nav-live/lane_route.json")
+            except OSError:
+              pass
+          self._send_json(200, res)
+        except Exception as exc:
+          self._send_json(200, {"ok": False, "routed": False, "reason": str(exc)})
+      elif parsed.path == "/api/gaode/lane_map":
+        data = {"ok": False, "lanes": [], "boundaries": [], "laneGroups": []}
+        for lp in ("/run/carrot-byd-nav-live/lane_map.json", "/userdata/carrot-byd-road-refresh/state/lane_map.json"):
+          try:
+            with open(lp, "r", encoding="utf-8") as lf:
+              data = json.load(lf)
+            break
+          except (OSError, ValueError):
+            continue
+        self._send_json(200, data)
       elif parsed.path == "/api/gaode/nav_map_preview":
         self._send_json(200, self._render_nav_map_preview())
       elif parsed.path == "/api/nav_status":

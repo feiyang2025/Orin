@@ -78,7 +78,7 @@ class CameraDMA:
         if data.size != SIZE or not p:
           raise ValueError("unexpected NV12 layout")
         if p not in self.ring:
-          if len(self.ring) >= 8:
+          if len(self.ring) >= 32:
             raise RuntimeError("camera allocation changed")
           check(self.api.cuMemHostRegister_v2(V(p), S(SIZE), 2))
           self.ring.add(p)

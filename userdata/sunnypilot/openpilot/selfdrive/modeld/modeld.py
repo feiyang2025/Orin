@@ -211,7 +211,11 @@ class ModelState(ModelStateBase):
     self.frame_copy_size = cam_w * cam_h * 3 // 2
     self.pack_inputs()
     with open(warp_pkl_path(cam_w, cam_h, chestnut), 'rb') as f:
-      self.run_warp = pickle.load(f)['run']
+      warp_pkl = pickle.load(f)
+    warp_spec = warp_pkl.get('input_specs', {}).get('input_frame')
+    if warp_spec is not None and tuple(warp_spec[0]) != (2, self.frame_copy_size):
+      raise RuntimeError(f"warp input_frame shape {warp_spec[0]} != expected {(2, self.frame_copy_size)}")
+    self.run_warp = warp_pkl['run']
     self.run_warp.captured._linear = lower_and_compile(self.run_warp.captured._linear)
     if self.legacy is None:
       self.run_model = jits['run']
@@ -393,11 +397,13 @@ def _main(demo, cleanup):
   cloudlog.warning(f"models loaded in {time.monotonic() - st:.1f}s, modeld starting "
                    f"(model={model.model_name or 'stock'})")
 
-  if (use_extra_client and model.model_name == "BigVIEW" and model.model_device == "CUDA"
+  if (use_extra_client and model.model_name and model.model_device == "CUDA"
       and not model.chestnut and os.getenv("TRT_MODEL_META")):
     from openpilot.selfdrive.modeld import trt_runner as tr
-    if (isinstance(model.legacy, tr.TrtModelRunner) and os.getenv("TRT_MODEL_META") == tr.DEFAULT_META
-        and model.legacy.runner.meta.get("plan") == tr.DEVICE_PLANS["BigVIEW"]
+    expected_plan = tr.DEVICE_PLANS.get(model.model_name)
+    if (expected_plan is not None and isinstance(model.legacy, tr.TrtModelRunner)
+        and os.getenv("TRT_MODEL_META") == tr.DEFAULT_META
+        and model.legacy.runner.meta.get("plan") == expected_plan
         and model.legacy.runner.meta.get("sock") == tr.DEFAULT_SOCKET):
       clients = (vipc_client_main, vipc_client_extra)
       if os.getenv("ORIN_CAMERA_DMA", "1") == "1":
@@ -415,7 +421,7 @@ def _main(demo, cleanup):
           cleanup.callback(model.warp_bridge.close)
         except (ImportError, RuntimeError, OSError, AttributeError, TypeError, ValueError):
           cloudlog.exception("Using NumPy Warp input")
-      cloudlog.warning(f"Orin BigVIEW TRT input setup dma={hasattr(model, 'camera_dma')} direct={hasattr(model, 'warp_bridge')}")
+      cloudlog.warning(f"Orin {model.model_name} TRT input setup dma={hasattr(model, 'camera_dma')} direct={hasattr(model, 'warp_bridge')}")
 
   config_realtime_process(7, 54)
 
@@ -567,6 +573,9 @@ def _main(demo, cleanup):
     }
     if byd_nav_input is not None:
       inputs.update(byd_nav_input.update(sm))
+    # Only the opt-in, validated navigation input for THIS frame can request
+    # a virtual blinker. Missing GPS, a disabled switch or stale data fail closed.
+    nav_accepted = 'navigation' in inputs and sm.valid['bydNavInfo']
 
     mt1 = time.perf_counter()
     try:
@@ -613,7 +622,7 @@ def _main(demo, cleanup):
       left_edge, right_edge = RELC.update_and_fill(modelv2_send.modelV2, mdv2sp_send.modelDataV2SP, v_ego)
       # bydNavInfo age: logMonoTime shares this process's monotonic clock
       # (same idiom as timed.py); before the first packet the feed is "stale".
-      nav = sm['bydNavInfo'] if sm.seen['bydNavInfo'] else None
+      nav = sm['bydNavInfo'] if nav_accepted and sm.seen['bydNavInfo'] else None
       nav_age = time.monotonic() - sm.logMonoTime['bydNavInfo'] / 1e9 if nav is not None else float('inf')
       DH.update(sm['carState'], sm['carControl'].latActive, lane_change_prob, left_edge, right_edge,
                 byd_nav=nav, nav_age=nav_age, model_v2=modelv2_send.modelV2)

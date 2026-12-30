@@ -5,7 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
   <meta name="theme-color" content="#0b0f14" />
   <title>sunnypilot Vision</title>
-  <link rel="stylesheet" href="/style.css?v=20261220a1" />
+  <link rel="stylesheet" href="/style.css?v=20261230skins1" />
 </head>
 <body>
   <main id="stage">
@@ -58,6 +58,7 @@
         <a id="sbGaodeLink" class="sb-action-btn primary" href="/gaode">🗺 高德高精地图</a>
         <a href="/" class="sb-action-btn" style="text-decoration:none">Car TV 镜像</a>
         <button id="sbMapModeBtn" class="sb-action-btn" type="button">分屏: 关</button>
+        <button id="sbMenuModeBtn" class="sb-action-btn" type="button">切换原始菜单</button>
       </div>
     </nav>
 
@@ -144,6 +145,7 @@
           <span id="settingsCount" class="settings-count"></span>
         </div>
         <div class="sp-header-tools">
+          <button id="settingsMenuModeBtn" class="sp-mode-switch-btn" type="button" title="在精简中文菜单与 openpilot 原始全量菜单之间切换">切换原始菜单</button>
           <input id="settingsSearch" type="search" data-i18n-placeholder="Search parameters" placeholder="搜索设置项..." autocomplete="off" spellcheck="false" />
           <select id="settingsFilter" title="筛选" aria-label="筛选">
             <option value="all">全部设置</option>
@@ -180,7 +182,8 @@
     </div>
   </div>
 
-  <script src="/hud.js?v=20261220smooth3"></script>
-  <script src="/vision.js?v=20261220a2"></script>
+  <script src="/hud.js?v=20261230skins1"></script>
+  <script src="/map_heading.js?v=20261221"></script>
+  <script src="/vision.js?v=20261230fp16sw1"></script>
 </body>
 </html>

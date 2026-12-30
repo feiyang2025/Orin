@@ -1,0 +1,16 @@
+/applog/sunnypilot/sunnypilot_service.log
+/userdata/cambridge/opbridge.log
+/applog/carrot/road-live-watchdog.log
+/userdata/sunnypilot/tmpwork/trtd.log
+/userdata/sunnypilot/tmpwork/trtd_obs.log
+/userdata/sunnypilot/tmpwork/trtd_tl.log
+{
+    su root root
+    copytruncate
+    maxsize 10M
+    rotate 2
+    missingok
+    notifempty
+    compress
+    delaycompress
+}

@@ -69,6 +69,7 @@ const SKINS = {
   "sunnypilot-onroad": "Cockpit",
   "sunnypilot-minimal": "Minimal",
   "sunnypilot-glass": "Glass",
+  "sunnypilot-arc": "极境·星弧",
 };
 
 function normalizeSkin(name) {
@@ -896,7 +897,6 @@ async function pollModel() {
     const response = await fetch("/api/model", { cache: "no-store" });
     if (response.ok) {
       const modelData = await response.json();
-      _updateVisionLaneHint(modelData);
       receiveVisionModel(modelData);
     }
   } catch (_) {
@@ -907,13 +907,17 @@ async function pollModel() {
 
 let _currentMapMode = -1;
 let _lastNavPoll = 0;
+let _arLaneMatch = null;
+let _lastLaneMatchPoll = 0;
 let _lastRoutePoll = 0;
 let _lastHdPoll = 0;
 let _amapZoom = 16;
 const _amapTileCache = new Map();
 let _lastMapLat = 39.9042;
 let _lastMapLon = 116.4074;
-let _lastMapBearing = 0;
+// A missed optional map script must not prevent the video and HUD from starting.
+const _mapHeading = typeof MapHeading === "function" ? new MapHeading() : {update: () => null};
+let _lastMapBearing = null;
 let _hasRealGps = false;
 let _splitRoutePoly = [];
 let _splitRouteDest = null;
@@ -922,6 +926,172 @@ let _splitRouteDurS = 0;
 let _splitRouteLights = 0;
 let _splitRouteName = "";
 let _splitHdRoads = [];
+let _tilePaintQueued = false;
+let _mapSpeed = 0;
+let _mapAccuracy = null;
+let _roadCells = new Map();
+let _longRoads = [];
+let _indexedRoads = null;
+let _laneLines = [];
+let _laneExpiry = 0;
+let _routeLabels = [];
+
+function _queueTilePaint() {
+  if (_tilePaintQueued || _currentMapMode === 0) return;
+  _tilePaintQueued = true;
+  requestAnimationFrame(() => {
+    _tilePaintQueued = false;
+    if (_currentMapMode > 0) drawAmapCanvas();
+  });
+}
+
+function _mapTile(z, tx, ty, priority) {
+  const key = `${z}/${tx}/${ty}`;
+  let entry = _amapTileCache.get(key);
+  if (entry) {
+    _amapTileCache.delete(key);
+    if (!entry.retryAt || performance.now() < entry.retryAt) {
+      _amapTileCache.set(key, entry);
+      return entry;
+    }
+  }
+  const img = new Image();
+  img.referrerPolicy = "no-referrer";
+  img.fetchPriority = priority;
+  img.decoding = "async";
+  const sub = ((tx + ty) & 3) + 1;
+  entry = {img, loaded: false, failures: entry?.failures || 0};
+  _amapTileCache.set(key, entry);
+  if (_amapTileCache.size > 220) _amapTileCache.delete(_amapTileCache.keys().next().value);
+  img.onload = () => {
+    if (_amapTileCache.get(key) !== entry) return;
+    entry.loaded = true;
+    _queueTilePaint();
+  };
+  img.onerror = () => {
+    if (_amapTileCache.get(key) !== entry) return;
+    const wait = Math.min(60000, 1000 * 2 ** Math.min(6, entry.failures++));
+    entry.retryAt = performance.now() + wait;
+    if (entry.failures <= 3) setTimeout(() => {
+      if (_amapTileCache.get(key) === entry) _queueTilePaint();
+    }, wait + 20);
+  };
+  img.src = `https://webrd0${sub}.is.autonavi.com/appmaptile?lang=zh_cn&size=1&scale=1&style=8&x=${tx}&y=${ty}&z=${z}`;
+  return entry;
+}
+
+function _visibleTiles(w,h,anchorX,anchorY,cx,cy,rot,z,ahead) {
+  const c = Math.cos(rot), s = Math.sin(rot), n = 2 ** z;
+  // A tile must intersect both screen axes and the two rotated tile axes.
+  const radius = 128 * (Math.abs(c) + Math.abs(s));
+  const hw = w / 2, hh = (h + ahead) / 2;
+  const mx = hw - anchorX, my = hh - ahead - anchorY;
+  const wx = cx + c * mx + s * my, wy = cy - s * mx + c * my;
+  const rx = Math.abs(c)*hw + Math.abs(s)*hh, ry = Math.abs(s)*hw + Math.abs(c)*hh;
+  const tiles = [];
+  for (let x = Math.max(0,Math.floor((wx-rx)/256)); x <= Math.min(n-1,Math.floor((wx+rx)/256)); x++) {
+    for (let y = Math.max(0,Math.floor((wy-ry)/256)); y <= Math.min(n-1,Math.floor((wy+ry)/256)); y++) {
+      const dx = x*256+128-cx, dy = y*256+128-cy;
+      const sx = anchorX+c*dx-s*dy, sy = anchorY+s*dx+c*dy;
+      if (sx+radius < 0 || sx-radius > w || sy+radius < -ahead || sy-radius > h) continue;
+      const pre = sy+radius < 0;
+      tiles.push({x, y, pre, dist: Math.hypot(dx,dy)});
+    }
+  }
+  return tiles.sort((a,b) => Number(a.pre)-Number(b.pre) || a.dist-b.dist);
+}
+
+function _prepareRoad(id, gcjPts) {
+  if (!Array.isArray(gcjPts) || gcjPts.length < 2 || gcjPts.length > 4096) return null;
+  let minLat=90,maxLat=-90,minLon=180,maxLon=-180;
+  for (const p of gcjPts) {
+    if (!Array.isArray(p) || !Number.isFinite(p[0]) || !Number.isFinite(p[1]) ||
+        Math.abs(p[0]) > 85 || Math.abs(p[1]) > 180) return null;
+    minLat=Math.min(minLat,p[0]); maxLat=Math.max(maxLat,p[0]);
+    minLon=Math.min(minLon,p[1]); maxLon=Math.max(maxLon,p[1]);
+  }
+  return {id, gcjPts, minLat, maxLat, minLon, maxLon};
+}
+
+function _indexRoads(roads) {
+  _roadCells = new Map();
+  _longRoads = [];
+  _indexedRoads = roads;
+  for (const road of roads) {
+    const x0=Math.floor(road.minLon*500), x1=Math.floor(road.maxLon*500);
+    const y0=Math.floor(road.minLat*500), y1=Math.floor(road.maxLat*500);
+    if ((x1-x0+1)*(y1-y0+1) > 64) { _longRoads.push(road); continue; }
+    for (let x=x0;x<=x1;x++) for(let y=y0;y<=y1;y++) {
+      const k=x+":"+y;
+      if (!_roadCells.has(k)) _roadCells.set(k,[]);
+      _roadCells.get(k).push(road);
+    }
+  }
+}
+
+function _nearRoads(lat,lon) {
+  if (_indexedRoads !== _splitHdRoads) return _splitHdRoads;
+  const items = new Set(_longRoads);
+  const x=Math.floor(lon*500), y=Math.floor(lat*500);
+  for (let i=x-1;i<=x+1;i++) for(let j=y-1;j<=y+1;j++) {
+    for (const road of _roadCells.get(i+":"+j) || []) items.add(road);
+  }
+  return items;
+}
+
+function _roadVisible(rd,cx,cy,z,r) {
+  if (!Number.isFinite(rd.minLat)) return true;
+  const [x0,y0]=_latLonToWorldPx(rd.maxLat,rd.minLon,z);
+  const [x1,y1]=_latLonToWorldPx(rd.minLat,rd.maxLon,z);
+  return x1>=cx-r && x0<=cx+r && y1>=cy-r && y0<=cy+r;
+}
+
+// Place only names supplied by this route, on the corresponding road geometry.
+function _prepareRouteLabels(path) {
+  const labels=[];
+  let start=0;
+  if (!Array.isArray(path?.steps)) return labels;
+  for (const step of path.steps) {
+    if (!Array.isArray(step?.endGcj)) continue;
+    let end=start;
+    while (end<path.polyline.length && (path.polyline[end][0]!==step.endGcj[0] ||
+           path.polyline[end][1]!==step.endGcj[1])) end++;
+    if (end===path.polyline.length) break;
+    if (end>start && step.road && typeof step.road==="string") {
+      labels.push({pt:path.polyline[Math.floor((start+end)/2)],text:step.road.slice(0,20)});
+    }
+    start=end+1;
+  }
+  return labels;
+}
+
+function _drawRouteLabels(ctx,w,h,ax,ay,cx,cy,z,rot) {
+  const used=[];
+  ctx.save();
+  ctx.font="600 13px system-ui, sans-serif";
+  ctx.textAlign="center";
+  ctx.textBaseline="middle";
+  ctx.lineWidth=3;
+  ctx.strokeStyle="rgba(255,255,255,0.96)";
+  ctx.fillStyle="#19364d";
+  for (const {pt,text} of _routeLabels) {
+    const [wx,wy]=_latLonToWorldPx(pt[0],pt[1],z);
+    const dx=wx-cx, dy=wy-cy;
+    const x=dx*Math.cos(rot)-dy*Math.sin(rot), y=dx*Math.sin(rot)+dy*Math.cos(rot)-14;
+    if (ax+x<60 || ax+x>w-60 || ay+y<50 || ay+y>h-40 || Math.hypot(x,y)<52) continue;
+    if (used.some(p=>p.text===text || (Math.abs(x-p.x)<155 && Math.abs(y-p.y)<34))) continue;
+    ctx.save();
+    ctx.translate(dx,dy);
+    ctx.rotate(-rot);
+    ctx.strokeText(text,0,-14,140);
+    ctx.fillText(text,0,-14,140);
+    ctx.restore();
+    used.push({x,y,text});
+    if (used.length>=4) break;
+  }
+  ctx.restore();
+}
+
 
 function _latLonToWorldPx(glat, glon, z) {
   const n = Math.pow(2, z);
@@ -1113,7 +1283,6 @@ function wgs84ToGcj02(lat, lon) {
   return [lat + dLat, lon + dLon];
 }
 
-let _visionLaneHint = { valid: false, pos: "any", hasLeftAdj: false, hasRightAdj: false, ts: 0 };
 let _splitRouteTmcs = [];
 let _visionTl = { state: 0, conf: 0, ageS: null, fresh: false };
 let _mapPanOffsetX = 0;
@@ -1121,40 +1290,15 @@ let _mapPanOffsetY = 0;
 let _mapFreePan = false;
 let _mapManualZoomUntil = 0;
 let _matchedHdLane = null;
-let _snapSmoothLat = null;
-let _snapSmoothLon = null;
-
-function _updateVisionLaneHint(model) {
-  const lanes = model && Array.isArray(model.laneLines) ? model.laneLines : [];
-  if (lanes.length >= 4) {
-    const p0 = Number((lanes[0] && lanes[0].prob) || 0);
-    const p1 = Number((lanes[1] && lanes[1].prob) || 0);
-    const p2 = Number((lanes[2] && lanes[2].prob) || 0);
-    const p3 = Number((lanes[3] && lanes[3].prob) || 0);
-    if (p1 >= 0.35 || p2 >= 0.35) {
-      const hasLeftAdj = p0 >= 0.35;
-      const hasRightAdj = p3 >= 0.35;
-      let pos = "any";
-      if (!hasLeftAdj && hasRightAdj) pos = "left";
-      else if (hasLeftAdj && !hasRightAdj) pos = "right";
-      else if (hasLeftAdj && hasRightAdj) pos = "middle";
-      _visionLaneHint = { valid: true, pos, hasLeftAdj, hasRightAdj, ts: Date.now() };
-      return;
-    }
-  }
-  if (Date.now() - _visionLaneHint.ts > 3000) {
-    _visionLaneHint.valid = false;
-  }
-}
 
 function _matchHdLane(glat, glon, bearingDeg) {
   if (!_splitHdRoads.length) return null;
   const mLat = 111320.0;
   const mLon = 111320.0 * Math.cos(glat * Math.PI / 180);
-  const useHeading = Number.isFinite(bearingDeg) && bearingDeg !== 0;
+  const useHeading = Number.isFinite(bearingDeg);
   const candidates = [];
 
-  for (const rd of _splitHdRoads) {
+  for (const rd of _nearRoads(glat,glon)) {
     const pts = rd.gcjPts;
     if (!pts || pts.length < 2) continue;
     let bestD = Infinity;
@@ -1207,43 +1351,19 @@ function _matchHdLane(glat, glon, bearingDeg) {
   }
 
   if (!candidates.length) return null;
-  // Sort parallel lanes left -> right
-  candidates.sort((a, b) => a.latOff - b.latOff);
-  const visOk = _visionLaneHint.valid && (Date.now() - _visionLaneHint.ts <= 3000);
-  const N = candidates.length;
-  let bestIdx = 0;
-  let bestScore = Infinity;
-  for (let i = 0; i < N; i++) {
-    let score = candidates[i].distM;
-    if (visOk && N >= 2) {
-      if (_visionLaneHint.pos === "left" && i === 0) score -= 2.6;
-      else if (_visionLaneHint.pos === "right" && i === N - 1) score -= 2.6;
-      else if (_visionLaneHint.pos === "middle" && i > 0 && i < N - 1) score -= 1.8;
-    }
-    if (score < bestScore) {
-      bestScore = score;
-      bestIdx = i;
-    }
-  }
-  const chosen = candidates[bestIdx];
-  if (chosen.distM > 10.0) return null;
-
-  if (_snapSmoothLat == null || Math.hypot((chosen.projLat - _snapSmoothLat) * mLat, (chosen.projLon - _snapSmoothLon) * mLon) > 15) {
-    _snapSmoothLat = chosen.projLat;
-    _snapSmoothLon = chosen.projLon;
-  } else {
-    _snapSmoothLat = _snapSmoothLat * 0.65 + chosen.projLat * 0.35;
-    _snapSmoothLon = _snapSmoothLon * 0.65 + chosen.projLon * 0.35;
-  }
-
+  // These are roads, not ordered lanes. Do not bias them using painted
+  // lane counts or advance the position filter each time a tile loads.
+  candidates.sort((a,b) => a.distM-b.distM);
+  const chosen = candidates[0];
+  if (chosen.distM > 10 || (_mapAccuracy != null && _mapAccuracy > 10)) return null;
+  if (candidates.length > 1 && candidates[1].distM-chosen.distM < 1.5) return null;
   return {
     roadId: chosen.id,
-    laneIdx: bestIdx + 1,
-    laneCount: N,
     distM: chosen.distM,
-    usedVision: visOk && N >= 2 && _visionLaneHint.pos !== "any",
-    snapLat: _snapSmoothLat,
-    snapLon: _snapSmoothLon,
+    canSnap: useHeading && _mapSpeed >= 2 && _mapAccuracy > 0 &&
+      _mapAccuracy <= 5 && chosen.distM <= Math.min(3,_mapAccuracy),
+    snapLat: chosen.projLat,
+    snapLon: chosen.projLon,
   };
 }
 
@@ -1443,9 +1563,11 @@ function drawAmapCanvas() {
   ctx.fillRect(0, 0, w, h);
 
   const [rawGlat, rawGlon] = wgs84ToGcj02(_lastMapLat, _lastMapLon);
-  _matchedHdLane = _hasRealGps ? _matchHdLane(rawGlat, rawGlon, _lastMapBearing || 0) : null;
-  const glat = _matchedHdLane ? _matchedHdLane.snapLat : rawGlat;
-  const glon = _matchedHdLane ? _matchedHdLane.snapLon : rawGlon;
+  _matchedHdLane = _hasRealGps ? _matchHdLane(rawGlat, rawGlon, _lastMapBearing) : null;
+  // A cached road is not a measured lane. A reliable fix takes precedence.
+  const snap = _matchedHdLane && _matchedHdLane.canSnap;
+  const glat = snap ? _matchedHdLane.snapLat : rawGlat;
+  const glon = snap ? _matchedHdLane.snapLon : rawGlon;
   const z = _amapZoom;
   const n = Math.pow(2, z);
   const latRad = glat * Math.PI / 180;
@@ -1461,48 +1583,34 @@ function drawAmapCanvas() {
   const rotRad = _mapHeadingUp ? -((_lastMapBearing || 0) * Math.PI / 180) : 0;
   const coverR = _mapHeadingUp ? Math.hypot(w, h) * 0.72 : Math.max(w, h) * 0.55;
 
-  const minTx = Math.floor((cx - coverR) / 256);
-  const maxTx = Math.floor((cx + coverR) / 256);
-  const minTy = Math.floor((cy - coverR) / 256);
-  const maxTy = Math.floor((cy + coverR) / 256);
-
   ctx.save();
   ctx.translate(anchorX, anchorY);
   if (rotRad) ctx.rotate(rotRad);
 
-  for (let tx = minTx; tx <= maxTx; tx++) {
-    for (let ty = minTy; ty <= maxTy; ty++) {
-      if (tx < 0 || ty < 0 || tx >= n || ty >= n) continue;
-      const key = `${z}/${tx}/${ty}`;
-      let entry = _amapTileCache.get(key);
-      if (!entry) {
-        const img = new Image();
-        img.referrerPolicy = "no-referrer";
-        const sub = ((tx + ty) & 3) + 1;
-        entry = { img, loaded: false };
-        img.onload = () => { entry.loaded = true; drawAmapCanvas(); };
-        img.src = `https://webrd0${sub}.is.autonavi.com/appmaptile?lang=zh_cn&size=1&scale=1&style=8&x=${tx}&y=${ty}&z=${z}`;
-        if (_amapTileCache.size > 220) _amapTileCache.clear();
-        _amapTileCache.set(key, entry);
-      }
-      if (entry.loaded) {
-        const dx = Math.round(tx * 256 - cx);
-        const dy = Math.round(ty * 256 - cy);
-        ctx.drawImage(entry.img, dx, dy, 256, 256);
-      }
+  const ahead = _hasRealGps && _mapHeadingUp && !_mapFreePan && _mapSpeed >= 5 &&
+    Number.isFinite(_lastMapBearing) && !navigator.connection?.saveData ? 96 : 0;
+  for (const tile of _visibleTiles(w,h,anchorX,anchorY,cx,cy,rotRad,z,ahead)) {
+    const entry = _mapTile(z,tile.x,tile.y,tile.pre ? "low" : tile.dist < 300 ? "high" : "auto");
+    if (entry.loaded && !tile.pre) {
+      ctx.drawImage(entry.img,Math.round(tile.x*256-cx),Math.round(tile.y*256-cy),256,256);
     }
   }
 
-  // Overlay BYD HD map lanes/roads (cyan; matched ego lane highlighted in emerald)
-  if (_splitHdRoads.length) {
+  // Cached roads and verified native linework are separate display layers.
+  const liveLines = performance.now() < _laneExpiry && z >= 17 ? _laneLines : [];
+  if (_splitHdRoads.length || liveLines.length) {
     ctx.save();
     ctx.lineCap = "round";
     ctx.lineJoin = "round";
-    for (const rd of _splitHdRoads) {
-      if (!rd.gcjPts || rd.gcjPts.length < 2) continue;
-      const isMatched = _matchedHdLane && _matchedHdLane.roadId === rd.id;
+    for (const rd of liveLines.length ? _splitHdRoads.concat(liveLines) : _splitHdRoads) {
+      if (!rd.gcjPts || rd.gcjPts.length < 2 || !_roadVisible(rd,cx,cy,z,coverR+6)) continue;
+      const isMatched = rd.id != null && _matchedHdLane && _matchedHdLane.roadId === rd.id;
       ctx.strokeStyle = isMatched ? "rgba(16, 185, 129, 0.95)" : "rgba(14, 165, 233, 0.72)";
       ctx.lineWidth = isMatched ? (z >= 17 ? 5.2 : 3.8) : (z >= 17 ? 3.2 : 2.2);
+      if (rd.id == null) {
+        ctx.strokeStyle = "rgba(14, 165, 233, 0.88)";
+        ctx.lineWidth = 1.5;
+      }
       ctx.beginPath();
       let started = false;
       for (const p of rd.gcjPts) {
@@ -1538,6 +1646,8 @@ function drawAmapCanvas() {
     ctx.stroke();
     ctx.restore();
   }
+
+  if (_mapHeadingUp && _routeLabels.length) _drawRouteLabels(ctx,w,h,anchorX,anchorY,cx,cy,z,rotRad);
 
   // Fused Map + Vision Traffic Light marker on upcoming route intersection
   let upcomingJunc = null;
@@ -1732,6 +1842,7 @@ let lastFixAt = -Infinity;
 function clearGuidance() {
   clearTimeout(expiryTimer);
   if (onroadHud) onroadHud.setNavHint(null);
+  if (onroadHud && typeof onroadHud.setNavBar === "function") onroadHud.setNavBar(null);
   activeTarget = null;
   routeProgress = null;
   _visionTl.fresh = false;
@@ -1752,6 +1863,7 @@ function setRoute(rt) {
   }
   routeTs = nextTs;
   _splitRoutePoly = valid ? p.polyline : [];
+  _routeLabels = valid ? _prepareRouteLabels(p) : [];
   _splitRouteTmcs = valid && Array.isArray(p.tmcs) ? p.tmcs : [];
   _splitRouteDest = valid ? rt.destGcj : null;
   _splitRouteDistM = valid ? Number(p.distanceM || 0) : 0;
@@ -1762,9 +1874,9 @@ function setRoute(rt) {
 }
 
 function loseFix() {
+  _mapHeading.update(null);
   _hasRealGps = false;
   _matchedHdLane = null;
-  _snapSmoothLat = _snapSmoothLon = null;
   ++navSeq;
   clearGuidance();
 }
@@ -1824,6 +1936,12 @@ function _turnSvg(action) {
 })();
 
 function updateMapPane(state) {
+  const gps = state.gps;
+  const validFix = gps && gps.hasFix && Number.isFinite(gps.lat) && Number.isFinite(gps.lon) &&
+    Math.abs(gps.lat) <= 90 && Math.abs(gps.lon) <= 180 && (gps.lat !== 0 || gps.lon !== 0);
+  _lastMapBearing = _mapHeading.update(validFix ? state : null);
+  _mapSpeed = validFix && Number.isFinite(gps.speed) ? gps.speed : 0;
+  _mapAccuracy = validFix && Number.isFinite(gps.hAcc) ? gps.hAcc : null;
   if (typeof updateSidebarTelemetry === "function") {
     try { updateSidebarTelemetry(state); } catch (_) {}
   }
@@ -1847,17 +1965,14 @@ function updateMapPane(state) {
     camBadge.classList.toggle("ok", true);
   }
 
-  const gps = state.gps;
   const gpsBadge = document.getElementById("mapGpsBadge");
   const rtkBadge = document.getElementById("mapRtkBadge");
   const coordsEl = document.getElementById("mapCoords");
-  if (gps && gps.hasFix && Number.isFinite(gps.lat) && Number.isFinite(gps.lon) &&
-      Math.abs(gps.lat) <= 90 && Math.abs(gps.lon) <= 180 && (gps.lat !== 0 || gps.lon !== 0)) {
+  if (validFix) {
     _hasRealGps = true;
     lastFixAt = performance.now();
     _lastMapLat = gps.lat;
     _lastMapLon = gps.lon;
-    _lastMapBearing = gps.bearingDeg || 0;
     if (gpsBadge) {
       gpsBadge.textContent = `GPS: ${gps.satellites ?? 0}颗`;
       gpsBadge.classList.add("ok");
@@ -1896,10 +2011,11 @@ function updateMapPane(state) {
       .then((r) => (r.ok ? r.json() : null))
       .then((hd) => {
         if (hd && Array.isArray(hd.roads)) {
-          _splitHdRoads = hd.roads.map((rd) => ({
-            id: rd.id,
-            gcjPts: rd.pts || [],
-          }));
+          _splitHdRoads = hd.roads.map(rd => _prepareRoad(rd?.id,rd?.pts)).filter(Boolean);
+          _indexRoads(_splitHdRoads);
+          _laneExpiry = performance.now() + Math.min(300000, Math.max(0, Number(hd.laneTtlMs) || 0));
+          _laneLines = Array.isArray(hd.laneLines)
+            ? hd.laneLines.map(line => _prepareRoad(null,line)).filter(Boolean) : [];
           drawAmapCanvas();
         }
       })
@@ -1918,6 +2034,18 @@ function updateMapPane(state) {
 }
 
 function pollNavigation(state, now) {
+  if (now - _lastLaneMatchPoll >= 500 && state?.gps?.hasFix) {
+    _lastLaneMatchPoll = now;
+    fetch("/api/gaode/lane_match", {
+      method: "POST", headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        lat: state.gps.lat, lon: state.gps.lon,
+        heading: Number.isFinite(state.gps.bearingDeg) ? state.gps.bearingDeg : null,
+        rtkState: state.gps.rtkState || "SINGLE",
+        rtkUsed: !!state.gps.rtkUsed,
+      }),
+    }).then(r => r.ok ? r.json() : null).then(m => { if (m) { _arLaneMatch = m; if (onroadHud && typeof onroadHud.setLaneMatch === "function") onroadHud.setLaneMatch(m); } }).catch(() => {});
+  }
   if (now - _lastNavPoll < 500) return;
   _lastNavPoll = now;
   const seq = ++navSeq;
@@ -1946,8 +2074,29 @@ function pollNavigation(state, now) {
         if (onroadHud) onroadHud.setNavHint({
           valid: true, guideAction: nv.guideAction, symbol: TURN[nv.guideAction][1],
           distM: nv.distanceToNextGuidance, expires: performance.now() + ttl,
+          laneMatch: (_arLaneMatch && _arLaneMatch.matched) ? _arLaneMatch : null,
           targetWgs: Array.isArray(nv.targetWgs) ? nv.targetWgs : null,
         });
+        if (onroadHud && typeof onroadHud.setNavBar === "function") {
+          const _tInfo = TURN[nv.guideAction] || ["", "↑", "S"];
+          onroadHud.setNavBar({
+            valid: true,
+            action: nv.guideAction,
+            actionText: _tInfo[0],
+            symbol: _tInfo[1],
+            distM: nv.distanceToNextGuidance,
+            destDistM: Number.isFinite(nv.distanceToDestination) ? nv.distanceToDestination : 0,
+            progress: routeProgress,
+            roadName: nv.nextRoadName || nv.roadName || "",
+            destName: nav.destination?.name || "",
+            lanes: Array.isArray(nv.laneActions) ? nv.laneActions : [],
+            highlightLane: Array.isArray(nv.highlightLane) ? nv.highlightLane : [],
+            tlStatus: Number(nv.trafficLightStatus || 0),
+            tlDist: Number(nv.trafficLightDist || 0),
+            tlCountdown: Number(nv.trafficLightCountdown || 0),
+            expires: performance.now() + ttl,
+          });
+        }
       }
       // AR also runs when the video is full screen and the map is hidden.
       if (_currentMapMode === 0) return;
@@ -1962,7 +2111,7 @@ function pollNavigation(state, now) {
       const turnLanes = document.getElementById("mapTurnLanes");
       const slEl = document.getElementById("mapSpeedLimit");
       if (bBadge) {
-        const laneTag = state.gps?.laneLocked ? " · 车道定位" : "";
+        const laneTag = (_arLaneMatch && _arLaneMatch.matched) ? ` · ${_arLaneMatch.laneLabel}` : (state.gps?.laneLocked ? " · 车道定位" : "");
         bBadge.textContent = (nav.bridgeAlive ? "地图桥: 在线" : "地图桥: 待机") + laneTag;
         bBadge.classList.toggle("ok", !!nav.bridgeAlive);
       }
@@ -2063,8 +2212,23 @@ function pollNavigation(state, now) {
           if (turnAct) turnAct.textContent = actWithRoad;
           if (turnSub) turnSub.textContent = `${dDest}${remMinTxt}${tlCntTxt}`;
           if (turnEta) turnEta.textContent = etaRightTxt;
-          if (turnLaneTag) turnLaneTag.classList.toggle("hidden", !state.gps?.laneLocked);
-          if (turnLanes) renderLanes(turnLanes, nv);
+          if (turnLaneTag) {
+            const lmOk = !!(_arLaneMatch && _arLaneMatch.matched);
+            turnLaneTag.classList.toggle("hidden", !(lmOk || state.gps?.laneLocked));
+            if (lmOk) turnLaneTag.textContent = `${_arLaneMatch.laneLabel} · ${_arLaneMatch.guidance?.actionHint || "高德车道"}`;
+          }
+          if (turnLanes) {
+            if (_arLaneMatch && _arLaneMatch.matched && _arLaneMatch.guidance?.lanes?.length && !(nv.numberOfLanes > 0)) {
+              turnLanes.innerHTML = _arLaneMatch.guidance.lanes.map(gl => {
+                const isRec = !!gl.recommended;
+                const cls = `map-turn-lane${isRec ? " rec" : ""}${gl.isEgo ? " ego" : ""}`;
+                const arr = (gl.turnTxt || "").includes("左") ? "↰" : ((gl.turnTxt || "").includes("右") ? "↱" : "↑");
+                return `<span class="${cls}" style="${gl.isEgo ? "box-shadow:0 0 0 2px #38bdf8 inset;" : ""}">${arr}</span>`;
+              }).join("");
+            } else {
+              renderLanes(turnLanes, nv);
+            }
+          }
         }
         if (detail) {
           const etaStr = etaRightTxt ? ` · 约${remMinTxt} · ${etaRightTxt}` : "";
@@ -3249,6 +3413,8 @@ const SP_MENU_TREE = [
 
 let spActiveTab = SP_MENU_TREE[0].id;
 let spActiveSub = SP_MENU_TREE[0].subtabs[0].id;
+let spMenuMode = (() => { try { return localStorage.getItem("sp_menu_mode") === "raw" ? "raw" : "simple"; } catch (_) { return "simple"; } })();
+let spRawGroup = "__all__";
 let _sbHideTimer = 0;
 let _sbBridgeAlive = false;
 
@@ -3262,6 +3428,8 @@ const sbEls = {
   bridgeDot: document.getElementById("sbBridgeDot"),
   bridgeVal: document.getElementById("sbBridgeVal"),
   mapModeBtn: document.getElementById("sbMapModeBtn"),
+  menuModeBtn: document.getElementById("sbMenuModeBtn"),
+  panelMenuModeBtn: document.getElementById("settingsMenuModeBtn"),
   navList: document.getElementById("settingsNavList"),
   subtabs: document.getElementById("settingsSubtabs"),
   tabTitle: document.getElementById("settingsTabTitle"),
@@ -3371,7 +3539,7 @@ function updateSidebarTelemetry(state) {
         const rtk = g.rtkState || "SINGLE";
         const hdop = g.hdop != null ? Number(g.hdop).toFixed(2) : "--";
         const alt = g.alt != null ? `${Number(g.alt).toFixed(1)}m` : "--";
-        const brg = g.bearingDeg != null ? `${Math.round(Number(g.bearingDeg))}°` : "--";
+        const brg = _lastMapBearing === null ? "--" : `${Math.round(_lastMapBearing) % 360}°`;
         gpsSub.innerHTML =
           `<span>定位<b>${rtk}</b></span><span>HDOP<b>${hdop}</b></span>` +
           `<span>高程<b>${alt}</b></span><span>航向<b>${brg}</b></span>`;
@@ -3446,6 +3614,91 @@ function _subtabActions(sub, actions) {
   return actions.filter((a) => grpSet.has(a.group));
 }
 
+
+function _syncMenuModeButtons() {
+  const isRaw = spMenuMode === "raw";
+  if (sbEls.menuModeBtn) {
+    sbEls.menuModeBtn.textContent = isRaw ? "切换精简菜单" : "切换原始菜单";
+    sbEls.menuModeBtn.classList.toggle("is-raw", isRaw);
+  }
+  if (sbEls.panelMenuModeBtn) {
+    sbEls.panelMenuModeBtn.textContent = isRaw ? "切换精简菜单" : "切换原始菜单";
+    sbEls.panelMenuModeBtn.classList.toggle("is-raw", isRaw);
+  }
+  if (els.settingsPanel) {
+    els.settingsPanel.setAttribute("data-menu-mode", spMenuMode);
+  }
+}
+
+function setMenuMode(mode, openPanel = false) {
+  spMenuMode = mode === "raw" ? "raw" : "simple";
+  try { localStorage.setItem("sp_menu_mode", spMenuMode); } catch (_) {}
+  _syncMenuModeButtons();
+  if (openPanel && els.settingsPanel && els.settingsPanel.classList.contains("hidden")) {
+    openSettings();
+  } else if (panel.loaded) {
+    renderPanel();
+  }
+}
+
+if (sbEls.menuModeBtn) {
+  sbEls.menuModeBtn.addEventListener("click", () => {
+    const next = spMenuMode === "raw" ? "simple" : "raw";
+    setMenuMode(next, true);
+  });
+}
+if (sbEls.panelMenuModeBtn) {
+  sbEls.panelMenuModeBtn.addEventListener("click", () => {
+    setMenuMode(spMenuMode === "raw" ? "simple" : "raw", false);
+  });
+}
+_syncMenuModeButtons();
+
+function _rawGroupsList() {
+  const groups = panel.groups.slice();
+  for (const ag of panel.actionGroups) {
+    if (!groups.some((g) => g.id === ag.id)) groups.push(ag);
+  }
+  return groups;
+}
+
+function _renderRawNavList(visible, visibleActions) {
+  if (!sbEls.navList) return;
+  sbEls.navList.textContent = "";
+  const allBtn = document.createElement("button");
+  allBtn.type = "button";
+  allBtn.className = "sp-nav-btn op-raw-nav-btn" + (spRawGroup === "__all__" ? " active" : "");
+  allBtn.textContent = `全部参数 (${visible.length + visibleActions.length})`;
+  allBtn.addEventListener("click", () => {
+    spRawGroup = "__all__";
+    renderPanel();
+  });
+  sbEls.navList.append(allBtn);
+
+  for (const g of _rawGroupsList()) {
+    const cnt = visible.filter((it) => it.group === g.id).length + visibleActions.filter((a) => a.group === g.id).length;
+    if (cnt === 0) continue;
+    const btn = document.createElement("button");
+    btn.type = "button";
+    btn.className = "sp-nav-btn op-raw-nav-btn" + (spRawGroup === g.id ? " active" : "");
+    btn.textContent = `${t(g.label || g.id)} (${cnt})`;
+    btn.addEventListener("click", () => {
+      spRawGroup = g.id;
+      renderPanel();
+    });
+    sbEls.navList.append(btn);
+  }
+}
+
+function _decorateRawRow(row, key) {
+  const label = row.querySelector(".param-label");
+  if (!label || row.querySelector(".sp-raw-key-chip")) return;
+  const chip = document.createElement("code");
+  chip.className = "sp-raw-key-chip";
+  chip.textContent = key;
+  label.after(chip);
+}
+
 function _renderNavList(visible, visibleActions) {
   if (!sbEls.navList) return;
   sbEls.navList.textContent = "";
@@ -3479,6 +3732,56 @@ function renderPanel() {
   const visible = panel.items.filter(matchesFilter);
   const visibleActions = panel.actions.filter(actionMatches);
 
+  _syncMenuModeButtons();
+  if (spMenuMode === "raw" && !searching) {
+    _renderRawNavList(visible, visibleActions);
+    if (els.settingsPanel) els.settingsPanel.setAttribute("data-tab", "raw");
+    const groups = _rawGroupsList();
+    const selected = spRawGroup === "__all__" ? null : groups.find((g) => g.id === spRawGroup);
+    if (spRawGroup !== "__all__" && !selected) spRawGroup = "__all__";
+    if (sbEls.tabTitle) {
+      sbEls.tabTitle.textContent = selected ? t(selected.label || selected.id) : "全部参数";
+    }
+    if (sbEls.subtabs) { sbEls.subtabs.textContent = ""; sbEls.subtabs.classList.add("hidden"); }
+    const showQuick = spRawGroup === "__all__" || spRawGroup === "device";
+    if (sbEls.quickBar) {
+      sbEls.quickBar.classList.toggle("hidden", !showQuick);
+      for (const qi of sbEls.quickBar.querySelectorAll(".sp-quick-item")) qi.classList.toggle("hidden", !showQuick);
+    }
+    if (sbEls.gaodeBtn) sbEls.gaodeBtn.classList.toggle("hidden", !(spRawGroup === "__all__" || spRawGroup === "navigation"));
+    const targetGroups = selected ? [selected] : groups;
+    let shown = 0;
+    for (const group of targetGroups) {
+      const gItems = visible.filter((it) => it.group === group.id);
+      const gActions = visibleActions.filter((a) => a.group === group.id);
+      if (!gItems.length && !gActions.length) continue;
+      shown += gItems.length + gActions.length;
+      const section = document.createElement("section");
+      section.className = "param-group";
+      const header = document.createElement("div");
+      header.className = "group-header";
+      header.innerHTML = `<span class="group-title">${t(group.label || group.id)} <small style="opacity:.6;font-weight:400">(${group.id})</small></span><span class="group-count">${gItems.length + gActions.length}</span>`;
+      const body = document.createElement("div");
+      body.className = "group-body";
+      for (const action of gActions) body.append(createActionRow(action));
+      for (const item of gItems) {
+        const row = createRow(item);
+        _decorateRawRow(row, item.key);
+        body.append(row);
+      }
+      section.append(header, body);
+      els.settingsList.append(section);
+    }
+    if (els.settingsCount) els.settingsCount.textContent = `${shown} / ${panel.items.length}`;
+    if (!shown) {
+      const empty = document.createElement("p");
+      empty.className = "settings-empty";
+      empty.textContent = panel.items.length ? "当前分组暂无可调参数" : t("Loading parameters…");
+      els.settingsList.append(empty);
+    }
+    els.settingsList.scrollTop = scrollTop;
+    return;
+  }
   _renderNavList(visible, visibleActions);
 
   const activeTab = SP_MENU_TREE.find((tb) => tb.id === spActiveTab) || SP_MENU_TREE[0];
@@ -3910,10 +4213,18 @@ function renderStreamModeCard() {
       ? ((smallMatch && smallMatch.label) || savedSmallVal)
       : "Stock (small) · Crumbly Cheddar";
 
+    const precItem = panel.items.find((it) => it.key === "BigViewPrecision");
+    const activePrec = (precItem && String(precItem.value || "").toLowerCase() === "fp32") ? "fp32" : "fp16";
+    const livePlanPath = (precItem && precItem.livePlan) ? String(precItem.livePlan) : "";
+    const livePlanName = livePlanPath ? livePlanPath.split("/").pop() : (activePrec === "fp32" ? "big_f32.plan" : "big_fp16_opt.plan");
+    const bigPlanDesc = activeBigName === "N16_Nav"
+      ? `${livePlanName} · TensorRT GPU`
+      : (activePrec === "fp32" ? `${livePlanName} · FP32 原始精度 · ~24.8 ms` : `${livePlanName} · FP16 混合精度 · ~18.5 ms`);
+
     const trtCard = document.createElement("div");
     trtCard.className = "trt-engine-card";
     trtCard.innerHTML =
-      `<div class="trt-engine-title">● 当前生效引擎：${isBigActive ? `${activeBigName} 大模型 (big_f32.plan · TensorRT GPU)` : `${activeSmallName} (小模型 · CUDA)`}</div>` +
+      `<div class="trt-engine-title">● 当前生效引擎：${isBigActive ? `${activeBigName} 大模型 (${bigPlanDesc})` : `${activeSmallName} (小模型 · CUDA)`}</div>` +
       `<div class="trt-engine-sub">红绿灯/限速：traffic_light_cn_fp16 (GPU) · 小障碍物：yolov8n_oiv7_fp16 (GPU)</div>`;
 
     const grid = document.createElement("div");
@@ -4013,6 +4324,72 @@ function renderStreamModeCard() {
     bigUseBtn.textContent = isBigActive ? "✓ 当前使用此大模型" : "设为当前主力模型";
     bigUseBtn.addEventListener("click", () => applyModelRef(activeBigVal, `${activeBigName} 大模型`, false));
     bigBox.append(bigTrigger, bigUseBtn);
+
+    if (activeBigName === "BigVIEW") {
+      const precWrap = document.createElement("div");
+      precWrap.style.cssText = "display:flex;gap:6px;margin-top:8px;flex-wrap:wrap";
+      const makePrecBtn = (val, label, targetFile) => {
+        const b = document.createElement("button");
+        b.type = "button";
+        b.className = "sp-stream-pill" + (activePrec === val ? " active" : "");
+        b.style.flex = "1 1 0";
+        b.style.minWidth = "110px";
+        b.textContent = (activePrec === val ? "✓ " : "") + label;
+        b.addEventListener("click", async () => {
+          if (b.disabled) return;
+          const allBtns = precWrap.querySelectorAll("button");
+          allBtns.forEach((x) => { x.disabled = true; });
+          swMsg.textContent = `正在切换 BigVIEW 为 ${label}（${targetFile}）并重启 TensorRT 引擎（约 2~3 秒）...`;
+          try {
+            const r = await fetch("/api/params", {
+              method: "POST",
+              headers: { "Content-Type": "application/json" },
+              body: JSON.stringify({ key: "BigViewPrecision", value: val }),
+            });
+            const d = await r.json();
+            if (!r.ok || !d.ok) {
+              swMsg.textContent = `切换失败：${(d && d.error) || r.status}`;
+              return;
+            }
+            if (precItem) precItem.value = val;
+            let confirmed = "";
+            for (let i = 0; i < 20; i++) {
+              await new Promise((res) => setTimeout(res, 600));
+              try {
+                const pr = await fetch("/api/params");
+                const pd = await pr.json();
+                const hit = pd && Array.isArray(pd.params) ? pd.params.find((x) => x.key === "BigViewPrecision") : null;
+                if (hit && hit.livePlan && String(hit.livePlan).endsWith(targetFile)) {
+                  confirmed = String(hit.livePlan).split("/").pop();
+                  if (precItem) {
+                    precItem.value = hit.value;
+                    precItem.livePlan = hit.livePlan;
+                  }
+                  break;
+                }
+              } catch (_) {}
+            }
+            swMsg.textContent = confirmed
+              ? `● 已切换并生效：${label}（${confirmed}）。`
+              : `● 已写入 ${label}，TRT 引擎正在重启中，请稍后刷新查看。`;
+            renderPanel();
+          } catch (e) {
+            swMsg.textContent = `切换出错：${e.message || e}`;
+          } finally {
+            allBtns.forEach((x) => { x.disabled = false; });
+          }
+        });
+        return b;
+      };
+      precWrap.append(
+        makePrecBtn("fp16", "FP16 混合 (~18.5ms)", "big_fp16_opt.plan"),
+        makePrecBtn("fp32", "FP32 原始 (~24.8ms)", "big_f32.plan"),
+      );
+      const precHint = document.createElement("div");
+      precHint.style.cssText = "font-size:11px;color:var(--muted);margin-top:4px";
+      precHint.textContent = "精度对比：请停车/退出巡航后切换，重启引擎约 2~3 秒";
+      bigBox.append(precWrap, precHint);
+    }
 
     // Box 2: 兜底小模型
     const smallBox = document.createElement("div");

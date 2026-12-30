@@ -1,5 +1,5 @@
 [Unit]
-Description=BYD road+lane live capture on vehicle motion (gaode WebUI)
+Description=BYD legacy RoadInfo-only capture on vehicle motion (HD lanes via /userdata/lane_extractor/)
 After=op-bridge.service com.byd.systemd.gnssAccess.service
 Wants=op-bridge.service
 [Service]

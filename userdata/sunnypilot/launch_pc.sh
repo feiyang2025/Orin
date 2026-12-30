@@ -92,14 +92,16 @@ if ! systemctl is-active --quiet op-bridge.service; then
     sleep 2
 fi
 
-# TensorRT BigVIEW 守护进程: 若已安装但未启动则自动拉起，并导出 TRT_MODEL_META 让 modeld 走 TRT CUDA-Graph
-if systemctl list-unit-files trt-daemon-bigview.service >/dev/null 2>&1; then
-    if ! systemctl is-active --quiet trt-daemon-bigview.service; then
-        echo "[launch] trt-daemon-bigview.service 未运行, 拉起中..."
-        systemctl start trt-daemon-bigview.service || true
-        sleep 2
+# TensorRT 守护进程 (BigVIEW 主模型 + obs/tl 辅模型): 若已安装但未启动则自动拉起
+for _trt_unit in trt-daemon-bigview.service trt-daemon-obs.service trt-daemon-tl.service; do
+    if systemctl list-unit-files "$_trt_unit" >/dev/null 2>&1; then
+        if ! systemctl is-active --quiet "$_trt_unit"; then
+            echo "[launch] $_trt_unit 未运行, 拉起中..."
+            systemctl start "$_trt_unit" || true
+            sleep 1
+        fi
     fi
-fi
+done
 # Type=simple can be active before TensorRT has loaded its engine. Pass the
 # path to manager now, so future modeld children can discover late readiness.
 if systemctl is-active --quiet trt-daemon-bigview.service || [ -f /dev/shm/op_trt_big_meta.json ]; then
@@ -115,15 +117,44 @@ JSON
     echo "[launch] 生成默认 build.json"
 fi
 
+# Read Linux USB descriptors only. Do not open or reset the Panda here.
+panda_usb_present() {
+    local dev vid pid authorized
+    for dev in /sys/bus/usb/devices/*; do
+        [[ -r "$dev/idVendor" && -r "$dev/idProduct" ]] || continue
+        read -r vid 2>/dev/null < "$dev/idVendor" || continue
+        read -r pid 2>/dev/null < "$dev/idProduct" || continue
+        case "${vid,,}:${pid,,}" in
+            bbaa:ddcc|3801:ddcc|bbaa:ddee|3801:ddee|0483:df11)
+                read -r authorized 2>/dev/null < "$dev/authorized" || continue
+                [[ "$authorized" == 1 ]] && return 0
+                ;;
+        esac
+    done
+    return 1
+}
+
 setup_env() {
-    # 自动检测 USB Panda (VID bbaa / 3801 / DFU 0483:df11) 或 FORCE_PANDA=1:
-    # 家里未插 Panda 时屏蔽 pandad 避免空轮询占 CPU; 上车接入 USB Panda 后开机自动启用 pandad
-    local _panda_block=""
-    if [ "${FORCE_PANDA:-0}" = "1" ] || lsusb 2>/dev/null | grep -qiE 'ID (bbaa|3801):|ID 0483:df11'; then
-        echo "[launch] 检测到 USB Panda (或 FORCE_PANDA=1)，启用 pandad"
+    # The hub can enumerate Panda after launch_pc.sh starts. Retry only at startup.
+    local _panda_block="" poll=0
+    if [ "${FORCE_PANDA:-0}" = "1" ]; then
+        echo "[launch] FORCE_PANDA=1，沿用原有 pandad 启动设置"
     else
-        _panda_block="pandad,"
-        echo "[launch] 未检测到 USB Panda，暂屏蔽 pandad (接入 USB Panda 后开机或重启 sunnypilot.service 自动启用)"
+        until panda_usb_present; do
+            if (( poll >= 40 )); then
+                _panda_block="pandad,"
+                echo "[launch] 等待 10 秒未检测到 USB Panda，本次屏蔽 pandad"
+                break
+            fi
+            if (( poll == 0 )); then
+                echo "[launch] 等待 USB Panda 枚举，最多 10 秒"
+            fi
+            sleep 0.25
+            (( ++poll ))
+        done
+        if [[ -z "$_panda_block" ]]; then
+            echo "[launch] 检测到 USB Panda，启用 pandad（重试 ${poll} 次）"
+        fi
     fi
 
     # 屏蔽项: camerad 帧由 opbridge 供(见文件头);

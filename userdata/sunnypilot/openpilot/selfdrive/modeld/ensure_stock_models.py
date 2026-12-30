@@ -46,12 +46,20 @@ def out_of_band_device(path: Path) -> str | None:
     return None
 
 
-def in_band_device(path: Path) -> str | None:
+def in_band_device_and_frame_size(path: Path) -> tuple[str | None, int | None]:
   try:
     with open(path, 'rb') as f:
-      return _first_device(pickle.load(f).get('input_specs', {}))
+      specs = pickle.load(f).get('input_specs', {})
+    dev = _first_device(specs)
+    frame_spec = specs.get('input_frame')
+    frame_sz = int(frame_spec[0][1]) if isinstance(frame_spec, (tuple, list)) and len(frame_spec) >= 1 and len(frame_spec[0]) == 2 else None
+    return dev, frame_sz
   except Exception:
-    return None
+    return None, None
+
+
+def in_band_device(path: Path) -> str | None:
+  return in_band_device_and_frame_size(path)[0]
 
 
 def _run(cmd: list[str], env: dict[str, str]) -> None:
@@ -62,6 +70,7 @@ def _run(cmd: list[str], env: dict[str, str]) -> None:
 def main() -> int:
   parser = argparse.ArgumentParser()
   parser.add_argument('--camera', default='1920x1080', help='camera resolution WxH')
+  parser.add_argument('--padded', action='store_true', help='use 32-row aligned padded NV12 (get_nv12_info) instead of tight op-bridge NV12')
   args = parser.parse_args()
   cam_w, cam_h = (int(v) for v in args.camera.lower().split('x'))
 
@@ -85,19 +94,25 @@ def main() -> int:
   else:
     print(f"[models] stock driving pkl is {backend} ({pkl.name})", flush=True)
 
-  from openpilot.system.camerad.cameras.nv12_info import get_nv12_info
-  stride, y_height, uv_height, _ = get_nv12_info(cam_w, cam_h)
-  frame_size = stride * (y_height + uv_height)
+  if args.padded:
+    from openpilot.system.camerad.cameras.nv12_info import get_nv12_info
+    stride, y_height, uv_height, _ = get_nv12_info(cam_w, cam_h)
+    frame_size = stride * (y_height + uv_height)
+  else:
+    # BYD op-bridge / PC VisionIPC frames are tight NV12 (matches modeld.py frame_copy_size)
+    stride, y_height, uv_height = cam_w, cam_h, cam_h // 2
+    frame_size = cam_w * cam_h * 3 // 2
   model_w, model_h = MEDMODEL_INPUT_SIZE
   warp = MODELS_DIR / f'driving_warp_{cam_w}x{cam_h}_tinygrad.pkl'
-  warp_stale = (not warp.exists()) or in_band_device(warp) != backend
+  warp_dev, warp_frame_sz = in_band_device_and_frame_size(warp) if warp.exists() else (None, None)
+  warp_stale = (not warp.exists()) or warp_dev != backend or (warp_frame_sz is not None and warp_frame_sz != frame_size)
   if warp_stale:
     _run([sys.executable, str(COMPILER_DIR / 'compile_warp.py'),
           '--frame', f'{cam_w},{cam_h},{stride},{y_height},{uv_height},{frame_size}',
           '--warp-to', f'{model_w}x{model_h}', '--layout', 'yuv420', '--frames', '2',
           '--output', str(warp)], env)
   else:
-    print(f"[models] {cam_w}x{cam_h} warp is {backend} ({warp.name})", flush=True)
+    print(f"[models] {cam_w}x{cam_h} warp is {backend} frame_size={warp_frame_sz} ({warp.name})", flush=True)
 
   print(backend)
   return 0

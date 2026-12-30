@@ -152,6 +152,74 @@ def _text(value: Any) -> str:
 
 _orin_temp_cache: tuple[float, float | None] = (0.0, None)
 
+_arc_meta_cache: tuple[float, dict[str, Any]] = (0.0, {})
+
+
+def _read_param_short(name: str) -> str:
+  try:
+    with open(f"/applog/sunnypilot/params/d/{name}", "r", encoding="utf-8", errors="ignore") as f:
+      return f.read(128).strip()
+  except Exception:
+    return ""
+
+
+def _format_year_range(years: Any) -> str:
+  if isinstance(years, str) and years.strip():
+    return years.strip()
+  if isinstance(years, list) and years:
+    ys = sorted(str(y).strip() for y in years if str(y).strip())
+    if not ys:
+      return ""
+    if len(ys) == 1 or ys[0] == ys[-1]:
+      return ys[0]
+    a, b = ys[0], ys[-1]
+    if len(a) == 4 and len(b) == 4 and a[:2] == b[:2]:
+      return f"{a}-{b[2:]}"
+    return f"{a}-{b}"
+  return ""
+
+
+def _arc_meta() -> dict[str, Any]:
+  global _arc_meta_cache
+  now = time.monotonic()
+  if now - _arc_meta_cache[0] < 2.5 and _arc_meta_cache[1]:
+    return _arc_meta_cache[1]
+  gap_raw = _read_param_short("LongitudinalPersonality")
+  gap_val: int | None = None
+  if gap_raw.isdigit():
+    gap_val = max(0, min(3, int(gap_raw)))
+  v_make = ""
+  v_year = ""
+  v_title = ""
+  try:
+    with open("/applog/sunnypilot/params/d/CarPlatformBundle", "r", encoding="utf-8", errors="ignore") as f:
+      b = json.loads(f.read(2048))
+    if isinstance(b, dict):
+      v_make = str(b.get("make") or b.get("brand") or "").strip()
+      v_year = _format_year_range(b.get("year"))
+      model = str(b.get("model") or "").strip()
+      name = str(b.get("name") or "").strip()
+      if v_make and model:
+        v_title = f"{v_make} {model}"
+      elif name:
+        v_title = name
+      elif b.get("platform"):
+        v_title = str(b.get("platform")).replace("_", " ")
+  except Exception:
+    pass
+  meta = {
+    "vehicleBranch": _read_param_short("GitBranch"),
+    "vehicleModel": _read_param_short("PcModelName"),
+    "followGap": gap_val,
+    "vehicleMake": v_make,
+    "vehicleYear": v_year,
+    "vehicleTitle": v_title,
+  }
+  _arc_meta_cache = (now, meta)
+  return meta
+
+
+
 
 def _orin_cpu_temp_c() -> float | None:
   """Read Orin CPU-therm (or hottest thermal zone) from sysfs when deviceState.cpuTempC is absent."""
@@ -634,6 +702,65 @@ def build_state(messages: dict[str, Any], ui: dict[str, Any] | None = None,
       "speed": round(float(spd or 0.0), 2),
       "bearingDeg": round(float(bearing or 0.0), 1),
     }
+    # Overlay standalone RTK module (/run/rtk_client/status.json) with strict quality gate;
+    # automatically fall back to clean OEM SINGLE when diff missing, satellite count low,
+    # accuracy worse than threshold, baseline > 50km, or altitude diverges > 20m.
+    try:
+      with open("/run/rtk_client/status.json", encoding="utf-8") as _rf:
+        _rs = json.load(_rf)
+      _r_age = time.time() - (float(_rs.get("ts", 0)) / 1000.0)
+      if isinstance(_rs, dict) and _r_age <= 5.0 and _rs.get("alive"):
+        _dc = bool(_rs.get("diff_connected"))
+        _rq = int(_rs.get("q") or 0)
+        _ns = int(_rs.get("ns") or 0)
+        _bl = _rs.get("baseline_m")
+        _ha = float(_rs["h_acc"]) if _rs.get("h_acc") is not None else 999.0
+        _ralt = float(_rs["alt"]) if _rs.get("alt") is not None else None
+        _salt = float(gps_payload["alt"]) if gps_payload.get("alt") is not None else None
+        _alt_ok = (_ralt is not None and _salt is not None and abs(_ralt - _salt) <= 60.0)
+        _bl_ok = (_bl is None or float(_bl) <= 50000.0)
+        _qual_ok = (
+          (_rq == 1 and _ns >= 6 and _ha <= 0.15)
+          or (_rq == 2 and _ns >= 7 and _ha <= 0.5)
+        )
+        _use_rtk = (
+          _dc and _bl_ok and _qual_ok and _alt_ok
+          and _rs.get("lat") is not None and _rs.get("lon") is not None
+        )
+        gps_payload["rtkSource"] = _rs.get("provider") if _dc else None
+        gps_payload["stationId"] = _rs.get("station_id")
+        gps_payload["baselineM"] = _bl
+        gps_payload["rtkRatio"] = _rs.get("ratio")
+        gps_payload["rtkDiffConnected"] = _dc
+        gps_payload["rtkUsed"] = _use_rtk
+        gps_payload["rtkRawState"] = str(_rs.get("rtk") or "NO_FIX")
+        gps_payload["rtkNs"] = _ns
+        if _use_rtk:
+          gps_payload["singleLat"] = gps_payload["lat"]
+          gps_payload["singleLon"] = gps_payload["lon"]
+          gps_payload["singleAlt"] = gps_payload["alt"]
+          gps_payload["singleHAcc"] = gps_payload["hAcc"]
+          gps_payload["lat"] = round(float(_rs["lat"]), 7)
+          gps_payload["lon"] = round(float(_rs["lon"]), 7)
+          if _ralt is not None:
+            gps_payload["alt"] = round(_ralt, 2)
+          gps_payload["hAcc"] = round(_ha, 3)
+          gps_payload["rtkState"] = str(_rs.get("rtk") or gps_payload["rtkState"])
+          if _rs.get("diff_age") is not None:
+            gps_payload["diffAge"] = _rs["diff_age"]
+        else:
+          if not _dc:
+            gps_payload["rtkFallbackReason"] = "未连接差分"
+          elif not _bl_ok:
+            gps_payload["rtkFallbackReason"] = "基线超限"
+          elif _rq not in (1, 2):
+            gps_payload["rtkFallbackReason"] = "锁星不足(%d颗)" % _ns
+          elif not _qual_ok:
+            gps_payload["rtkFallbackReason"] = "精度不足(%.2fm,%d颗)" % (_ha, _ns)
+          elif not _alt_ok:
+            gps_payload["rtkFallbackReason"] = "高程偏离(%.1fm)" % (_ralt if _ralt is not None else 0.0)
+    except Exception:
+      pass
 
   obs_list: list[dict[str, Any]] = []
   obs_in_lane: dict[str, Any] | None = None
@@ -666,6 +793,16 @@ def build_state(messages: dict[str, Any], ui: dict[str, Any] | None = None,
     "speedLimitKph": _speed_limit_kph(longitudinal),
     "aEgo": round(_number(_read(car, "aEgo")), 3),
     "steeringAngleDeg": round(_number(_read(car, "steeringAngleDeg")), 2),
+    "steeringAngleDesiredDeg": (round(_number(_read(car_control, "actuators", "steeringAngleDeg")), 2)
+                                if _read(car_control, "actuators", "steeringAngleDeg") is not None else None),
+    "gearShifter": _text(_read(car, "gearShifter")),
+    "vehicleName": (_text(_read(car_params, "carFingerprint")) if (_text(_read(car_params, "carFingerprint")).upper() not in ("", "MOCK"))
+                    else _arc_meta().get("vehicleTitle", "")),
+    "vehicleMake": _arc_meta().get("vehicleMake", ""),
+    "vehicleYear": _arc_meta().get("vehicleYear", ""),
+    "vehicleBranch": _arc_meta().get("vehicleBranch", ""),
+    "vehicleModel": _arc_meta().get("vehicleModel", ""),
+    "followGap": _arc_meta().get("followGap"),
     "steeringTorqueNm": _steering_torque_nm(car),
     "cpuTempC": _hottest(_read(device, "cpuTempC")) or _orin_cpu_temp_c(),
     "cpuUsagePct": _avg(_read(device, "cpuUsagePercent")),
@@ -1066,6 +1203,10 @@ class VisionStateStore:
           log.exception("failed reading %s", name)
           continue
         if msg is not None:
+          if name == "carState":
+            cs = getattr(msg, "carState", None)
+            if cs is not None:
+              update_camera_speed(max(0.0, _number(_read(cs, "vEgo"))))
           with self._lock:
             self._messages[name] = msg
       # HUD refresh is far below the topic rate, so cap the reader loop instead

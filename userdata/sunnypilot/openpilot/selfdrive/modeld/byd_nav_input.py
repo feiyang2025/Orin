@@ -21,6 +21,11 @@ except Exception:  # pragma: no cover
 
 PARAM_PATH = "/applog/sunnypilot/params/d/BydNoaModelNavInput"
 WEB_NAV_PATH = "/run/carrot-byd-nav-live/web_nav.json"
+LANE_ROUTE_PATH = "/run/carrot-byd-nav-live/lane_route.json"
+LANE_MAP_CANDIDATES = (
+  "/run/carrot-byd-nav-live/lane_map.json",
+  "/userdata/carrot-byd-road-refresh/state/lane_map.json",
+)
 HD_ROAD_TSV_CANDIDATES = (
   "/userdata/carrot-byd-road-refresh/state/road_accumulator.tsv",
   "/userdata/carrot-byd-road-refresh/state/final_verify/roads-from-mfr.tsv",
@@ -165,6 +170,31 @@ class BydNavInput:
     self._last_has_roads = False
 
   def _refresh_roads(self) -> None:
+    # Prefer full reconstructed GaodeHQ laneGroups roadPts (2,025+ groups / 4,668+ lanes)
+    for lcand in LANE_MAP_CANDIDATES:
+      if os.path.isfile(lcand) and os.path.getsize(lcand) > 0:
+        mtime = os.path.getmtime(lcand)
+        if lcand == self._roads_path and mtime == self._roads_mtime:
+          return
+        try:
+          with open(lcand, "r", encoding="utf-8") as f:
+            raw = json.load(f)
+          roads = []
+          for lg in (raw.get("laneGroups") or []):
+            rpts = lg.get("roadPts") or []
+            if len(rpts) < 2:
+              continue
+            wpts = [gcj02_to_wgs84(float(p[0]), float(p[1])) for p in rpts]
+            arr = np.array(wpts, dtype=np.float64)
+            roads.append((float(arr[:, 0].min()), float(arr[:, 0].max()),
+                          float(arr[:, 1].min()), float(arr[:, 1].max()), arr))
+          if roads:
+            self._roads = roads
+            self._roads_path = lcand
+            self._roads_mtime = mtime
+            return
+        except Exception:
+          pass
     path = ""
     for cand in HD_ROAD_TSV_CANDIDATES:
       if os.path.isfile(cand) and os.path.getsize(cand) > 0:
@@ -204,9 +234,15 @@ class BydNavInput:
   def _refresh_route(self) -> None:
     try:
       stat = os.stat(WEB_NAV_PATH)
-      version = (stat.st_ino, stat.st_mtime_ns, stat.st_size)
+      w_ver = (stat.st_ino, stat.st_mtime_ns, stat.st_size)
     except OSError:
-      version = None
+      w_ver = None
+    try:
+      lstat = os.stat(LANE_ROUTE_PATH)
+      l_ver = (lstat.st_ino, lstat.st_mtime_ns, lstat.st_size)
+    except OSError:
+      l_ver = None
+    version = (w_ver, l_ver)
     if version == self._route_version:
       return
     # gaode_api replaces this file atomically. Invalidate before parsing:
@@ -217,14 +253,25 @@ class BydNavInput:
     self._last_map = None
     self._last_has_roads = False
     self._last_render_ts = -math.inf
-    if version is None:
+    if w_ver is None:
       return
     try:
       with open(WEB_NAV_PATH, encoding="utf-8") as f:
         raw = json.load(f)
       if not isinstance(raw, dict) or raw.get("active") is not True:
         return
-      poly = raw.get("polyline") or []
+      # Prefer Dijkstra optimal lane-level polyline when present and routed
+      poly = []
+      try:
+        if l_ver is not None:
+          with open(LANE_ROUTE_PATH, "r", encoding="utf-8") as lf:
+            lr_raw = json.load(lf)
+          if isinstance(lr_raw, dict) and lr_raw.get("routed") and len(lr_raw.get("polyline") or []) >= 2:
+            poly = lr_raw["polyline"]
+      except Exception:
+        poly = []
+      if not poly:
+        poly = raw.get("polyline") or []
       use_gcj = len(poly) >= 2
       points = poly if use_gcj else [st.get("endWgs") for st in raw.get("steps") or []]
       if len(points) < 2:
@@ -302,20 +349,22 @@ class BydNavInput:
       "has_nearby_roads": has_nearby_roads,
       "min_road_dist_m": math.sqrt(min_road_dist_sq) if math.isfinite(min_road_dist_sq) else None,
       "route_active": self._route_active,
+      "roads_source": os.path.basename(self._roads_path) if self._roads_path else "none",
     }
 
   def update(self, sm) -> dict[str, np.ndarray]:
     """Called once per modeld frame. Returns {} whenever disabled or stale."""
     try:
       now = time.monotonic()
-      if now - self._last_param_check >= 1.0:
+      # Never reuse an enabled switch after it was turned off.
+      if self._enabled or now - self._last_param_check >= 1.0:
         self._last_param_check = now
         self._enabled = _is_enabled()
       if not self._enabled:
         return {}
 
       # Freshness check on GPS
-      if not sm.seen.get("gpsLocationExternal", False):
+      if not sm.seen.get("gpsLocationExternal", False) or not sm.valid["gpsLocationExternal"]:
         return {}
       if not 0 <= now - sm.recv_time["gpsLocationExternal"] <= 2.0:
         return {}
@@ -329,7 +378,7 @@ class BydNavInput:
       # Freshness check on bydNavInfo
       guide_action = None
       dist_m = None
-      if sm.seen.get("bydNavInfo", False) and 0 <= now - sm.logMonoTime["bydNavInfo"] / 1e9 <= 2.0:
+      if sm.seen.get("bydNavInfo", False) and sm.valid["bydNavInfo"] and 0 <= now - sm.logMonoTime["bydNavInfo"] / 1e9 <= 2.0:
         bn = sm["bydNavInfo"]
         status = getattr(bn, "naviStatus", None)
         if getattr(bn, "valid", False) and getattr(status, "raw", status) == 1:

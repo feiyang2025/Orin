@@ -307,6 +307,7 @@ def stream_fmp4(handler: Any, stop_event: Any) -> None:
     last_id = first_id - 1
     last_frame = time.monotonic()
     wide_retry_at = 0.0
+    wide_misses = 0
     pending = [first]
 
     while not stop_event.is_set() and not sink.broken:
@@ -314,19 +315,25 @@ def stream_fmp4(handler: Any, stop_event: Any) -> None:
         buf = pending.pop()
       else:
         want_wide = _state.want_wide_camera()
+        if not want_wide:
+          wide_misses = 0
         buf = None
         if want_wide and wide_client is not None and time.monotonic() >= wide_retry_at:
           buf = wide_client.recv(_mjpeg.RECV_TIMEOUT_MS)
           if buf is not None:
+            wide_misses = 0
             active_wide = True
             active_client = wide_client
           else:
-            wide_retry_at = time.monotonic() + 2.0
-            if narrow_client is not None:
-              buf = narrow_client.recv(_mjpeg.RECV_TIMEOUT_MS)
-              if buf is not None:
-                active_wide = False
-                active_client = narrow_client
+            wide_misses += 1
+            if wide_misses >= _mjpeg.WIDE_FALLBACK_MISSES:
+              wide_misses = 0
+              wide_retry_at = time.monotonic() + 2.0
+              if narrow_client is not None:
+                buf = narrow_client.recv(_mjpeg.RECV_TIMEOUT_MS)
+                if buf is not None:
+                  active_wide = False
+                  active_client = narrow_client
         elif narrow_client is not None:
           buf = narrow_client.recv(_mjpeg.RECV_TIMEOUT_MS)
           if buf is not None:

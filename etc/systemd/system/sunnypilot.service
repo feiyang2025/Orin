@@ -1,7 +1,7 @@
 [Unit]
 Description=Sunnypilot / Openpilot Manager (BYD Orin)
-After=multi-user.target cambridge-cfg.service com.byd.systemd.cameraAccess.service com.byd.systemd.imageCodec.service op-bridge.service jetson-vnc.service trt-daemon-bigview.service com.byd.systemd.imuAccess.service com.byd.systemd.gnssAccess.service com.byd.systemd.vehicleAccess.service mmt.maf.map_provider.service
-Wants=op-bridge.service jetson-vnc.service trt-daemon-bigview.service byd-camera-stream-watchdog.service
+After=multi-user.target cambridge-cfg.service com.byd.systemd.cameraAccess.service com.byd.systemd.imageCodec.service op-bridge.service jetson-vnc.service trt-daemon-bigview.service trt-daemon-obs.service trt-daemon-tl.service com.byd.systemd.imuAccess.service com.byd.systemd.gnssAccess.service com.byd.systemd.vehicleAccess.service mmt.maf.map_provider.service
+Wants=op-bridge.service jetson-vnc.service trt-daemon-bigview.service trt-daemon-obs.service trt-daemon-tl.service byd-camera-stream-watchdog.service
 
 [Service]
 Type=simple

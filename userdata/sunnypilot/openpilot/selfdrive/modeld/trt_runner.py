@@ -28,9 +28,9 @@ class TrtModelRunner:
     # Both plans expose the same binding names and shapes. Reject a stale
     # selection before probing the socket or resetting any recurrent state.
     if meta_path == DEFAULT_META and pkl_path.parent.name in DEVICE_PLANS:
-      expected = DEVICE_PLANS[pkl_path.parent.name]
+      expected = expected_plan_for(pkl_path.parent.name)
       if engine.get("plan") != expected:
-        raise RuntimeError(f"TRT engine mismatch for {pkl_path.parent.name}: {engine.get('plan')!r}")
+        raise RuntimeError(f"TRT engine mismatch for {pkl_path.parent.name}: {engine.get('plan')!r} != {expected!r}")
     self._engine_in = {b['name']: b for b in engine['bindings'] if b['input']}
     missing = [n for n in self.meta['input_specs'] if n not in self._engine_in]
     if missing:
@@ -80,8 +80,29 @@ class TrtModelRunner:
 
 DEFAULT_META = "/dev/shm/op_trt_big_meta.json"
 DEFAULT_SOCKET = "/dev/shm/op_trt_big.sock"
-DEVICE_PLANS = {"BigVIEW": "/userdata/sunnypilot/tmpwork/big_f32.plan",
+BIGVIEW_PRECISION_PATH = "/applog/sunnypilot/params/d/BigViewPrecision"
+BIGVIEW_PLANS = {
+  "fp16": "/userdata/sunnypilot/tmpwork/big_fp16_opt.plan",
+  "fp32": "/userdata/sunnypilot/tmpwork/big_f32.plan",
+}
+DEVICE_PLANS = {"BigVIEW": BIGVIEW_PLANS["fp16"],
                 "N16_Nav": "/userdata/sunnypilot/tmpwork/n16_fp16_ln32.plan"}
+
+
+def bigview_precision() -> str:
+  try:
+    val = Path(BIGVIEW_PRECISION_PATH).read_text(encoding="utf-8").strip().lower()
+    if val in BIGVIEW_PLANS:
+      return val
+  except OSError:
+    pass
+  return "fp16"
+
+
+def expected_plan_for(model_name: str | None) -> str | None:
+  if model_name == "BigVIEW":
+    return BIGVIEW_PLANS[bigview_precision()]
+  return DEVICE_PLANS.get(model_name or "")
 
 
 def trt_runner_for(model_name: str | None):
